@@ -1,0 +1,1666 @@
+"""
+services/roster_reconciliation.py
+Authoritative SQL -> Google Sheets Master Roster Reconciliation & Synchronization Service.
+
+Architecture:
+- SUPABASE POSTGRESQL = SINGLE SOURCE OF TRUTH (public.members, public.member_stats).
+- GOOGLE SHEETS = AUTOMATICALLY SYNCHRONIZED MIRROR (DB!A2:AH151, ARCHIVE tab).
+- DISCORD BOT = MEMBERSHIP OPERATIONS USING SQL AUTHORITY.
+
+Strict Invariants:
+1. Direction is SQL -> SHEETS only. Spreadsheets never overwrite authoritative SQL membership.
+2. Inactive members do not consume guild capacity (Max 150).
+3. Member screenshot submissions with source = 'member_proof' are pending review and NEVER overwrite approved roster statistics.
+4. Historical fixtures are strictly preserved:
+   - FishTea吉: Row 92
+   - SayMyName: Row 147
+   - Kzhy: Row 148
+   - Bellingham: Row 149
+5. Non-destructive dry-run by default.
+6. Full idempotency: Running twice with identical SQL data produces ZERO spreadsheet changes.
+7. Overlapping execution prevented via thread & async locks.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import socket
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+import config
+from services import sheets, supabase_service
+from services.sheets_queue import pace_sheets_api_call, lease_fencing_context
+
+logger = logging.getLogger("lunaris.reconciliation")
+
+_RECONCILIATION_LOCK = threading.Lock()
+_ASYNC_RECONCILIATION_LOCK = asyncio.Lock()
+
+# Historical fixture row invariants (1-based sheet row numbers)
+HISTORICAL_FIXTURES = getattr(config, "DEFAULT_HISTORICAL_FIXTURES", {
+    92: "FishTea吉",
+    147: "SayMyName",
+    148: "Kzhy",
+    149: "Bellingham",
+})
+
+
+def get_historical_fixtures() -> Dict[int, str]:
+    if hasattr(config, "get_historical_fixtures"):
+        return config.get_historical_fixtures()
+    return HISTORICAL_FIXTURES
+
+
+def are_gear_scores_equal(sheet_val: Any, sql_val: Any) -> bool:
+    """
+    Exact numeric comparison for gear scores using Decimal.
+    Returns True only if both values can be parsed as valid finite Decimals
+    and evaluate to exact numeric equality (e.g. '124712' == '124712.0').
+    If either value is missing, empty, invalid, non-numeric, NaN, or infinite,
+    returns False so that invalid or missing values fail closed and are never
+    silently treated as matching.
+    """
+    if sheet_val is None or sql_val is None:
+        return False
+    s_str = str(sheet_val).strip()
+    q_str = str(sql_val).strip()
+    if not s_str or not q_str:
+        return False
+    try:
+        d_sheet = Decimal(s_str)
+        d_sql = Decimal(q_str)
+        if not d_sheet.is_finite() or not d_sql.is_finite():
+            return False
+        return d_sheet == d_sql
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+# In-memory telemetry cache
+_LAST_RECONCILIATION_TELEMETRY: Dict[str, Any] = {
+    "timestamp": None,
+    "status": "uninitialized",
+    "dry_run": True,
+    "active_sql_count": 0,
+    "sheet_occupied_count": 0,
+    "discrepancies_found": 0,
+    "ghost_rows": [],
+    "changes_applied": 0,
+    "errors": [],
+}
+
+
+def resolve_sheet_row_by_ign(ws, ign: str, aliases: Optional[List[str]] = None) -> Optional[int]:
+    """
+    Locates the 1-based row index for an IGN on any auxiliary worksheet (e.g. Attendance, Guidelines).
+    Fails closed if ambiguous (multiple matches). Returns None if not found.
+    """
+    if not ws or not ign:
+        return None
+    col_a = pace_sheets_api_call(ws.col_values, 1) or []
+    target_clean = sheets.clean_pilot_name(ign).strip().lower()
+    candidates = {target_clean}
+    if aliases:
+        for a in aliases:
+            if a:
+                candidates.add(sheets.clean_pilot_name(str(a)).strip().lower())
+
+    matching_rows = []
+    for idx, raw_val in enumerate(col_a, start=1):
+        if idx == 1:
+            continue  # Header row
+        if not raw_val or not raw_val.strip():
+            continue
+        cell_clean = sheets.clean_pilot_name(raw_val).strip().lower()
+        if cell_clean in candidates:
+            matching_rows.append(idx)
+
+    if len(matching_rows) == 1:
+        return matching_rows[0]
+    elif len(matching_rows) > 1:
+        raise RuntimeError(
+            f"Ambiguous match for '{ign}' on worksheet '{ws.title}': "
+            f"found on multiple rows {matching_rows}. Failing closed."
+        )
+    return None
+
+
+def update_auxiliary_sheet_member_ign(
+    ws, old_ign: str, new_ign: str, aliases: Optional[List[str]] = None, required: bool = True
+) -> Optional[int]:
+    """
+    Safely updates Col A of an auxiliary worksheet (e.g. Attendance, Guidelines) for a renamed member
+    at their uniquely resolved row. Never touches columns B:Z or formula cells.
+    Fails closed if the member identity is missing or ambiguous when required=True.
+    Supports idempotent retries if the member was already renamed in an earlier attempt.
+    """
+    if not ws or not old_ign:
+        raise ValueError(f"Worksheet and old_ign required for auxiliary rename (got ws={ws}, old_ign={old_ign})")
+
+    row = resolve_sheet_row_by_ign(ws, old_ign, aliases)
+    if not row:
+        # Check if already renamed in a prior attempt (idempotency check)
+        already_renamed_row = resolve_sheet_row_by_ign(ws, new_ign)
+        if already_renamed_row:
+            logger.info(f"Member '{new_ign}' already updated on worksheet '{ws.title}' at row {already_renamed_row}.")
+            return already_renamed_row
+        if required:
+            raise RuntimeError(
+                f"Identity missing: Member '{old_ign}' (new_ign='{new_ign}', aliases={aliases}) "
+                f"not found on worksheet '{ws.title}'. Failing closed."
+            )
+        logger.info(f"Member '{old_ign}' not found on worksheet '{ws.title}'; skipping non-required auxiliary rename.")
+        return None
+
+    safe_new = sheets.sanitize_sheet_cell_text(new_ign)
+    pace_sheets_api_call(ws.update_acell, f"A{row}", safe_new)
+    logger.info(f"Updated worksheet '{ws.title}' row {row}: '{old_ign}' -> '{safe_new}' (Cols B:Z untouched)")
+    return row
+
+
+def insert_new_member_attendance_row(spreadsheet, ign: str) -> int:
+    """
+    Inserts a new recruit into a confirmed free row on the Attendance tab without
+    displacing any existing member. Never overwrites historical attendance participation (K..ZZ).
+    Populates Col A and exact standard formulas B..J.
+    Fails closed if the insertion fails or verification fails.
+    """
+    if not spreadsheet or not ign:
+        raise ValueError(f"Spreadsheet and IGN required (got spreadsheet={spreadsheet}, ign={ign})")
+
+    safe_ign = sheets.sanitize_sheet_cell_text(ign)
+    att_ws = pace_sheets_api_call(spreadsheet.worksheet, "Attendance")
+
+    # 1. Idempotency Check: if member already exists on Attendance tab, return existing row
+    existing = resolve_sheet_row_by_ign(att_ws, safe_ign)
+    if existing:
+        logger.info(f"Member '{safe_ign}' already exists on Attendance tab at row {existing}.")
+        return existing
+
+    # 2. Safe Free-Row Detection:
+    # A row is ONLY considered safely free if:
+    # - Col A is completely blank
+    # - The entire row has NO historical attendance participation data (K..ZZ is empty)
+    # - The row has no existing non-formula data
+    # When safety is uncertain, prefer appending a brand-new row.
+    total_rows = att_ws.row_count
+    col_a = pace_sheets_api_call(att_ws.col_values, 1) or []
+
+    target_row = None
+    for idx in range(2, total_rows + 1):
+        val_a = col_a[idx - 1] if idx - 1 < len(col_a) else ""
+        if not val_a or not val_a.strip():
+            row_vals = pace_sheets_api_call(att_ws.row_values, idx) or []
+            has_data = any(str(c).strip() for c in row_vals if c is not None)
+            if not has_data:
+                target_row = idx
+                logger.info(f"Found completely empty, unused row {target_row} on Attendance worksheet.")
+                break
+            else:
+                logger.warning(
+                    f"Row {idx} on Attendance has blank Col A but contains other values/formulas: {row_vals[:12]}. "
+                    f"Preserving row to protect potential historical data."
+                )
+
+    if not target_row:
+        pace_sheets_api_call(att_ws.add_rows, 1)
+        total_rows = att_ws.row_count
+        target_row = total_rows
+        logger.info(f"Appended brand-new row {target_row} to Attendance worksheet for recruit '{safe_ign}'.")
+
+    # 3. Pre-write assertion: Verify columns K:ZZ are 100% empty to ensure historical participation data is never overwritten
+    k_check = pace_sheets_api_call(att_ws.get, f"K{target_row}:ZZ{target_row}") or [[]]
+    if k_check and any(str(c).strip() for c in k_check[0] if c is not None):
+        raise RuntimeError(
+            f"SAFETY VIOLATION: Row {target_row} on Attendance contains data in columns K:ZZ. "
+            f"Refusing to write to prevent overwriting historical participation."
+        )
+
+    # 4. Populate Col A and exact standard formulas B..J matching Attendance worksheet structure
+    r = target_row
+    formulas = [
+        safe_ign,
+        f'=IFERROR(VLOOKUP($A{r}, DB!$A:$S, 2, FALSE), "—")',
+        f'=IFERROR(VLOOKUP($A{r}, Guidelines!$A:$D, 4, FALSE), "—")',
+        f'=COUNTA($K{r}:$ZZ{r})',
+        f'=COUNTIF($K{r}:$ZZ{r}, "Absent") + COUNTIF($K{r}:$ZZ{r}, "*❌*")',
+        f'=COUNTIF($K{r}:$ZZ{r}, "Excused") + COUNTIF($K{r}:$ZZ{r}, "*⚠️*")',
+        f'=COUNTIF($K{r}:$ZZ{r}, "Late") + COUNTIF($K{r}:$ZZ{r}, "*⏰*")',
+        f'=COUNTIF($K{r}:$ZZ{r}, "Incomplete") + COUNTIF($K{r}:$ZZ{r}, "*⏳*")',
+        f'=COUNTIF($K{r}:$ZZ{r}, "AFK") + COUNTIF($K{r}:$ZZ{r}, "*💤*")',
+        f'=IF(D{r}=0, 1, (D{r}-E{r}-I{r})/D{r})',
+    ]
+    pace_sheets_api_call(att_ws.update, f"A{r}:J{r}", [formulas], value_input_option="USER_ENTERED")
+
+    # 5. Post-write verification: Verify Col A equals safe_ign
+    v_cell = pace_sheets_api_call(att_ws.acell, f"A{r}")
+    v_val = v_cell.value if v_cell else ""
+    if v_val != safe_ign:
+        raise RuntimeError(
+            f"Verification failed on Attendance worksheet: Expected '{safe_ign}' at A{r}, found '{v_val}'"
+        )
+
+    logger.info(f"Successfully placed new recruit '{safe_ign}' on Attendance row {r} with standard formulas B..J.")
+    return r
+
+
+class RosterReconciler:
+    """
+    Core reconciliation engine comparing authoritative Supabase PostgreSQL membership
+    with Google Sheets Master Roster (DB!A2:AH151).
+    """
+
+    def __init__(self, guild_id: Optional[str] = None, sheet_id: Optional[str] = None):
+        self.guild_id = guild_id
+        self.sheet_id = sheet_id or getattr(
+            config, "MASTER_ROSTER_SHEET_ID", "1nWIQPI5rvgNfgCEFFtTO9D1TBqtfoVpVGFrhqrMS1dE"
+        )
+
+    def reconcile_sql_to_sheets(
+        self, dry_run: bool = True, max_retries: int = 3
+    ) -> Dict[str, Any]:
+        """
+        Executes reconciliation between Supabase SQL and Google Sheets.
+        If dry_run=True, generates a full diff and planned operations without writing to Sheets.
+        If dry_run=False, executes required changes (archive ghost members, clear slots, sync stats).
+
+        SAFE FIRST-DEPLOYMENT GATE:
+        If config.ENABLE_SHEETS_SYNC_WRITES is False, live writes are strictly blocked and
+        dry_run is forcefully coerced to True.
+        """
+        # Server-Side Reconciliation Write Gate
+        writes_enabled = getattr(config, "ENABLE_SHEETS_SYNC_WRITES", False)
+        if not dry_run and not writes_enabled:
+            logger.warning(
+                "🚨 SAFETY WRITE GATE ACTIVE (Safe First-Deployment Mode): "
+                "config.ENABLE_SHEETS_SYNC_WRITES is False. Forcing dry_run=True. "
+                "Zero Google Sheets mutations or outbox sync actions permitted."
+            )
+            dry_run = True
+
+        acquire_timeout = 5.0
+        acquired = _RECONCILIATION_LOCK.acquire(timeout=acquire_timeout)
+        if not acquired:
+            logger.warning("Reconciliation skipped: another run is already in progress.")
+            return {
+                "success": False,
+                "status": "locked",
+                "error": "Reconciliation lock held by another process.",
+            }
+
+        lease_acquired = False
+        worker_id = ""
+        resolved_gid = self.guild_id
+        start_time = time.time()
+        try:
+            # Cross-Process Database Worker Lease Coordination
+            worker_id = f"{socket.gethostname()}:{os.getpid()}:{threading.get_ident()}:{uuid.uuid4().hex[:6]}"
+            if not resolved_gid and hasattr(supabase_service, "get_primary_guild_id"):
+                try:
+                    resolved_gid = supabase_service.get_primary_guild_id()
+                except Exception:
+                    pass
+
+            if not dry_run and resolved_gid and hasattr(supabase_service, "acquire_worker_lease"):
+                try:
+                    lease_acquired = supabase_service.acquire_worker_lease(
+                        resolved_gid, "roster_reconciliation", worker_id, duration_seconds=90
+                    )
+                    if not lease_acquired:
+                        logger.warning(
+                            f"Cross-process worker lease 'roster_reconciliation' for guild {resolved_gid} "
+                            f"is currently held by another worker instance. Rejecting concurrent reconciliation."
+                        )
+                        return {
+                            "success": False,
+                            "status": "locked",
+                            "error": f"Reconciliation lease held by another worker instance for guild {resolved_gid}.",
+                        }
+                except Exception as e_lease:
+                    logger.warning(f"Worker lease acquisition error: {e_lease}")
+
+            return self._execute_reconciliation(dry_run=dry_run, max_retries=max_retries, worker_id=worker_id, lease_acquired=lease_acquired)
+        finally:
+            if lease_acquired and resolved_gid and hasattr(supabase_service, "release_worker_lease"):
+                try:
+                    supabase_service.release_worker_lease(resolved_gid, "roster_reconciliation", worker_id)
+                except Exception as e_rel:
+                    logger.warning(f"Worker lease release error: {e_rel}")
+            _RECONCILIATION_LOCK.release()
+            duration = time.time() - start_time
+            logger.info(f"Reconciliation run finished in {duration:.2f}s (dry_run={dry_run}).")
+
+    def _execute_reconciliation(self, dry_run: bool, max_retries: int, worker_id: str = '', lease_acquired: bool = False) -> Dict[str, Any]:
+        # 1. Authoritative SQL Capacity & Active Members
+        sql_cap = supabase_service.get_sql_roster_capacity(self.guild_id)
+        if not sql_cap.get("success"):
+            logger.error(f"Authoritative SQL capacity check failed: {sql_cap.get('error')}")
+            return {
+                "success": False,
+                "status": "sql_error",
+                "error": f"SQL capacity check failed: {sql_cap.get('error')}",
+            }
+
+        active_sql_members = supabase_service.get_all_active_members_sql(self.guild_id)
+        active_count = len(active_sql_members)
+        resolved_guild_id = sql_cap.get("guild_id")
+
+        # Setup active lease watchdog / heartbeat
+        lease_lost_event = threading.Event()
+        stop_heartbeat = threading.Event()
+
+        def heartbeat_worker():
+            while not stop_heartbeat.wait(timeout=25.0):
+                if stop_heartbeat.is_set():
+                    break
+                if lease_acquired and resolved_guild_id and worker_id and hasattr(supabase_service, "renew_worker_lease"):
+                    try:
+                        ok = supabase_service.renew_worker_lease(
+                            resolved_guild_id, "roster_reconciliation", worker_id, duration_seconds=90
+                        )
+                        if not ok:
+                            logger.critical(f"Heartbeat detected lost worker lease for {worker_id} (guild {resolved_guild_id}).")
+                            lease_lost_event.set()
+                            break
+                    except Exception as e_hb:
+                        logger.warning(f"Heartbeat renewal error: {e_hb}")
+
+        heartbeat_thread = None
+        if lease_acquired and resolved_guild_id and worker_id:
+            heartbeat_thread = threading.Thread(target=heartbeat_worker, daemon=True, name="ReconcileLeaseHeartbeat")
+            heartbeat_thread.start()
+
+        def assert_lease_active(action_desc: str = "") -> bool:
+            if dry_run or not lease_acquired or not resolved_guild_id or not worker_id:
+                return True
+            if lease_lost_event.is_set():
+                logger.critical(f"FENCING FAULT: Action '{action_desc}' blocked because heartbeat reported lost lease.")
+                return False
+            if hasattr(supabase_service, "renew_worker_lease"):
+                try:
+                    ok = supabase_service.renew_worker_lease(
+                        resolved_guild_id, "roster_reconciliation", worker_id, duration_seconds=90
+                    )
+                    if not ok:
+                        logger.critical(
+                            f"FENCING FAULT: Worker lease 'roster_reconciliation' lost or expired before action: '{action_desc}'. "
+                            f"Aborting all further mutations immediately."
+                        )
+                        lease_lost_event.set()
+                        return False
+                except Exception as e_chk:
+                    logger.warning(f"Error checking lease renewal for '{action_desc}': {e_chk}")
+                    return False
+            return True
+
+        # Map active members by normalized IGN, previous IGNs, and Discord ID
+        sql_by_norm_ign: Dict[str, Dict[str, Any]] = {}
+        sql_by_prev_ign: Dict[str, Dict[str, Any]] = {}
+        sql_by_discord_id: Dict[str, Dict[str, Any]] = {}
+        for m in active_sql_members:
+            ign_clean = sheets.clean_pilot_name(m["ign"]).strip().lower()
+            sql_by_norm_ign[ign_clean] = m
+            prev_igns = m.get("previous_igns") or []
+            if isinstance(prev_igns, list):
+                for prev in prev_igns:
+                    if prev:
+                        prev_clean = sheets.clean_pilot_name(str(prev)).strip().lower()
+                        if prev_clean:
+                            sql_by_prev_ign[prev_clean] = m
+            if m.get("discord_id"):
+                sql_by_discord_id[str(m["discord_id"]).strip()] = m
+
+        # 2. Read Master Roster DB!A2:AH151 from Google Sheets with retry
+        client = sheets.get_gspread_client()
+        if not client:
+            return {
+                "success": False,
+                "status": "sheets_unavailable",
+                "error": "Google Sheets client unavailable.",
+            }
+
+        spreadsheet = None
+        db_ws = None
+        for attempt in range(max_retries):
+            try:
+                spreadsheet = pace_sheets_api_call(client.open_by_key, self.sheet_id)
+                for ws in pace_sheets_api_call(spreadsheet.worksheets):
+                    if ws.title.strip().upper() == "DB":
+                        db_ws = ws
+                        break
+                if db_ws:
+                    break
+            except Exception as e_sheet:
+                logger.warning(
+                    f"Sheets API attempt {attempt+1}/{max_retries} failed: {e_sheet}. Retrying..."
+                )
+                retry_delay = 15 if ("429" in str(e_sheet) or "Quota exceeded" in str(e_sheet)) else 2**attempt
+                time.sleep(retry_delay)
+
+        if not db_ws:
+            return {
+                "success": False,
+                "status": "db_worksheet_missing",
+                "error": "Could not access DB worksheet in Master Roster spreadsheet.",
+            }
+
+        raw_rows = pace_sheets_api_call(db_ws.get_values, "A2:AH151") or []
+
+        # 3. Analyze Sheet Rows
+        sheet_rows: List[Dict[str, Any]] = []
+        ghost_inactive_rows: List[Dict[str, Any]] = []
+        active_sheet_members: List[Dict[str, Any]] = []
+        vacant_sheet_rows: List[int] = []
+
+        for idx in range(150):
+            row_num = idx + 2
+            row_data = raw_rows[idx] if idx < len(raw_rows) else []
+            ign_val = str(row_data[0]).strip() if len(row_data) > 0 and row_data[0] else ""
+            class_val = str(row_data[1]).strip() if len(row_data) > 1 and row_data[1] else ""
+            gear_rating = str(row_data[2]).strip() if len(row_data) > 2 and row_data[2] else ""
+            role_val = str(row_data[6]).strip() if len(row_data) > 6 and row_data[6] else ""
+
+            row_info = {
+                "row": row_num,
+                "ign": ign_val,
+                "class": class_val,
+                "gear_rating": gear_rating,
+                "role": role_val,
+                "full_row": row_data,
+            }
+            sheet_rows.append(row_info)
+
+            if not ign_val:
+                vacant_sheet_rows.append(row_num)
+                continue
+
+            # Check if this row's occupant is Active in SQL (current or previous IGN)
+            clean_ign = sheets.clean_pilot_name(ign_val).strip().lower()
+            matched_sql = sql_by_norm_ign.get(clean_ign)
+            is_rename = False
+
+            if not matched_sql and clean_ign in sql_by_prev_ign:
+                matched_sql = sql_by_prev_ign[clean_ign]
+                is_rename = True
+
+            if matched_sql:
+                row_info["sql_member"] = matched_sql
+                if is_rename or sheets.clean_pilot_name(matched_sql["ign"]).strip().lower() != clean_ign:
+                    row_info["is_renamed"] = True
+                    row_info["new_ign"] = matched_sql["ign"]
+                active_sheet_members.append(row_info)
+            else:
+                # Occupant is NOT active in SQL -> Ghost row!
+                row_info["reason"] = "occupant_inactive_or_absent_in_sql"
+                ghost_inactive_rows.append(row_info)
+
+        # 3b. Authoritative SQL Roster Slots Protection & State Inspection
+        roster_slots_map = {}
+        contested_rows: Set[int] = set()
+        pending_archive_slots: List[Dict[str, Any]] = []
+        waiting_slot_members: List[Dict[str, Any]] = []
+
+        if hasattr(supabase_service, "get_roster_slots_map"):
+            roster_slots_map = supabase_service.get_roster_slots_map(resolved_guild_id)
+            if roster_slots_map:
+                for slot_num, slot_info in roster_slots_map.items():
+                    s_state = slot_info.get("slot_state")
+                    if s_state == "CONTESTED":
+                        contested_rows.add(slot_info["sheet_row"])
+                    elif s_state == "PENDING_ARCHIVE":
+                        pending_archive_slots.append(slot_info)
+
+        # Protect Contested Rows (Requirement 16) and Pending Archive Rows from generic ghost handling
+        pending_archive_rows = {s["sheet_row"] for s in pending_archive_slots}
+        unprotected_ghosts = []
+        for ghost in ghost_inactive_rows:
+            if ghost["row"] in contested_rows:
+                logger.info(
+                    f"Row {ghost['row']} ({ghost['ign']}) is protected as CONTESTED in SQL roster slots. "
+                    f"Skipping automatic archival and clearing."
+                )
+            elif ghost["row"] in pending_archive_rows:
+                # Managed explicitly under pending_archive_slots to guarantee atomic SQL handshake
+                pass
+            else:
+                unprotected_ghosts.append(ghost)
+        ghost_inactive_rows = unprotected_ghosts
+
+        if hasattr(supabase_service, "get_members_pending_slot_assignment"):
+            waiting_slot_members = supabase_service.get_members_pending_slot_assignment(resolved_guild_id)
+
+        # 4. Verify Historical Fixture Invariants
+        fixture_violations = []
+        sheet_ign_set = {
+            r["ign"].lower().strip() for r in sheet_rows if r.get("ign")
+        }
+        active_fixtures = get_historical_fixtures()
+        for fix_row, fix_ign in active_fixtures.items():
+            # If sheet row at exact index matches, valid
+            if fix_row - 2 < len(sheet_rows) and sheet_rows[fix_row - 2]["ign"].lower().strip() == fix_ign.lower().strip():
+                continue
+            # If sheet was sorted by gear rating, title, or class, verify member is present in sheet
+            if fix_ign.lower().strip() in sheet_ign_set:
+                continue
+            fixture_violations.append(
+                f"Row {fix_row}: Expected '{fix_ign}', found '{sheet_rows[fix_row - 2]['ign'] if fix_row - 2 < len(sheet_rows) else 'N/A'}' (and not present in sheet)"
+            )
+
+        # 5. Check for Active SQL Members Missing from Sheet
+        matched_member_ids = {
+            m["sql_member"]["id"] for m in active_sheet_members if "sql_member" in m
+        }
+        missing_from_sheet = [
+            m for m in active_sql_members if m["id"] not in matched_member_ids
+        ]
+
+        # 6. Approved Stats Discrepancy Check (source != 'member_proof')
+        stat_discrepancies: List[Dict[str, Any]] = []
+        approved_stats_map = None
+        if hasattr(supabase_service, "get_all_approved_member_stats_map"):
+            approved_stats_map = supabase_service.get_all_approved_member_stats_map(self.guild_id)
+
+        for sm in active_sheet_members:
+            sql_m = sm["sql_member"]
+            member_id = sql_m["id"]
+            if approved_stats_map is not None:
+                approved_stats = approved_stats_map.get(member_id)
+            else:
+                approved_stats = supabase_service.get_approved_member_stats(member_id)
+            if approved_stats and approved_stats.get("stats"):
+                st = approved_stats["stats"]
+                # Compare Gear Rating (Col C), Class (Col B), Role (Col G)
+                sql_gear = str(st.get("gearRating") or st.get("gear_rating") or st.get("score") or "").strip()
+                sql_class = sql_m.get("class", "").strip()
+                sheet_gear = sm.get("gear_rating", "").strip()
+                sheet_class = sm.get("class", "").strip()
+
+                diffs = {}
+                if sql_gear or sheet_gear:
+                    if not are_gear_scores_equal(sheet_gear, sql_gear):
+                        diffs["gear_rating"] = {"sheet": sheet_gear, "sql": sql_gear}
+                if sql_class and sheet_class and sql_class.lower() != sheet_class.lower():
+                    diffs["class"] = {"sheet": sheet_class, "sql": sql_class}
+
+                if diffs:
+                    stat_discrepancies.append({
+                        "row": sm["row"],
+                        "ign": sm["ign"],
+                        "member_id": member_id,
+                        "differences": diffs,
+                    })
+
+        # 7. Compile Reconciliation Plan
+        planned_actions: List[Dict[str, Any]] = []
+
+        # Action: Rename / Update Sheet IGN
+        for sm in active_sheet_members:
+            if sm.get("is_renamed"):
+                planned_actions.append({
+                    "action": "rename_sheet_member",
+                    "row": sm["row"],
+                    "old_ign": sm["ign"],
+                    "new_ign": sm["new_ign"],
+                    "member_id": sm["sql_member"]["id"],
+                    "aliases": sm["sql_member"].get("previous_igns", []),
+                })
+
+        # Action: Ghost Row Reclamation (e.g. Row 79 Spade)
+        for ghost in ghost_inactive_rows:
+            planned_actions.append({
+                "action": "archive_and_clear_ghost_row",
+                "row": ghost["row"],
+                "ign": ghost["ign"],
+                "class": ghost["class"],
+                "reason": ghost["reason"],
+            })
+
+        # Action: Pending Archive Slot Archival & Clearing (e.g. Clevery, Ez)
+        for p_slot in pending_archive_slots:
+            planned_actions.append({
+                "action": "archive_and_clear_pending_archive_slot",
+                "slot_number": p_slot["slot_number"],
+                "row": p_slot["sheet_row"],
+                "member_id": p_slot.get("member_id"),
+                "expected_ign": p_slot.get("ign") or "",
+                "class": p_slot.get("class") or "",
+                "notes": p_slot.get("notes", ""),
+            })
+
+        # Action: Pending Member Slot Allocation & Mirroring (e.g. Floor)
+        for w_mem in waiting_slot_members:
+            planned_actions.append({
+                "action": "assign_pending_member_slot",
+                "member_id": w_mem["id"],
+                "ign": w_mem["ign"],
+                "class": w_mem["class"],
+                "role": w_mem.get("role", "DPS"),
+            })
+
+        # Action: Missing Member Placement
+        for missing in missing_from_sheet:
+            # Skip if already queued under waiting_slot_members
+            if any(w["id"] == missing["id"] for w in waiting_slot_members):
+                continue
+            planned_actions.append({
+                "action": "assign_vacant_slot",
+                "member_id": missing["id"],
+                "ign": missing["ign"],
+                "class": missing["class"],
+            })
+
+        # Action: Stat Updates
+        for s_diff in stat_discrepancies:
+            planned_actions.append({
+                "action": "update_approved_stats",
+                "row": s_diff["row"],
+                "ign": s_diff["ign"],
+                "member_id": s_diff.get("member_id"),
+                "differences": s_diff["differences"],
+            })
+
+        discrepancies_count = (
+            len(ghost_inactive_rows)
+            + len(missing_from_sheet)
+            + len(stat_discrepancies)
+            + len(pending_archive_slots)
+            + len(waiting_slot_members)
+        )
+
+        # 8. Execute Changes if LIVE mode (dry_run=False)
+        changes_applied = 0
+        execution_errors = []
+        pending_imports = []
+        if hasattr(supabase_service, "get_pending_guild_imports"):
+            pending_imports = supabase_service.get_pending_guild_imports()
+
+        if not dry_run and planned_actions:
+            with lease_fencing_context(assert_lease_active):
+                for act in planned_actions:
+                    if not assert_lease_active(f"pre_action:{act.get('action')}"):
+                        err_msg = f"Worker lease lost before executing {act.get('action')} on row {act.get('row')}"
+                        logger.critical(err_msg)
+                        execution_errors.append(err_msg)
+                        break
+                    try:
+                        if act["action"] == "archive_and_clear_pending_archive_slot":
+                            target_row = act["row"]
+                            slot_num = act["slot_number"]
+                            expected_member_id = act.get("member_id")
+                            row_idx = target_row - 2
+                            row_data = sheet_rows[row_idx]["full_row"] if row_idx < len(sheet_rows) else []
+                            row_ign = (
+                                sheet_rows[row_idx]["ign"]
+                                if row_idx < len(sheet_rows) and sheet_rows[row_idx]["ign"]
+                                else (act.get("expected_ign") or f"Slot_{slot_num}")
+                            )
+                            row_class = (
+                                sheet_rows[row_idx]["class"]
+                                if row_idx < len(sheet_rows) and sheet_rows[row_idx]["class"]
+                                else (act.get("class") or "N/A")
+                            )
+
+                            # Determine operation ID from outbox or pending import
+                            op_id = act.get("operation_id")
+                            if not op_id and pending_imports:
+                                op_id = pending_imports[0].get("id") or pending_imports[0].get("details", {}).get("file_checksum")
+                            if not op_id:
+                                op_id = f"IMPORT_OP_SLOT_{slot_num}"
+
+                            # --- PRE-CLEARANCE SQL ASSERTION & GUARDED TRANSITION ---
+                            # Verify slot in SQL before touching physical Google Sheet
+                            slot_check = None
+                            if hasattr(supabase_service, "get_roster_slots_map"):
+                                live_slots = supabase_service.get_roster_slots_map(resolved_guild_id)
+                                slot_check = live_slots.get(slot_num)
+
+                            if not slot_check:
+                                raise RuntimeError(f"Slot {slot_num} does not exist in SQL for guild {resolved_guild_id}!")
+
+                            live_state = slot_check.get("slot_state")
+                            live_member_id = slot_check.get("member_id")
+
+                            # Guarded CONTESTED -> PENDING_ARCHIVE transition BEFORE clearing DB row
+                            if live_state == "CONTESTED":
+                                if not expected_member_id:
+                                    raise RuntimeError(
+                                        f"Cannot clear CONTESTED slot {slot_num} (Row {target_row}) without expected member UUID!"
+                                    )
+                                logger.info(
+                                    f"Slot {slot_num} is CONTESTED. Executing guarded transition to PENDING_ARCHIVE "
+                                    f"linked to member {expected_member_id} before physical clearance."
+                                )
+                                conn_trans = None
+                                try:
+                                    conn_trans = supabase_service.get_pg_connection()
+                                    if not conn_trans:
+                                        raise RuntimeError("Database connection unavailable for guarded slot transition.")
+                                    with conn_trans.cursor() as cur_t:
+                                        cur_t.execute("""
+                                            UPDATE public.guild_roster_slots
+                                            SET slot_state = 'PENDING_ARCHIVE',
+                                                member_id = %s,
+                                                notes = COALESCE(notes, '') || ' [Guarded transition from CONTESTED to PENDING_ARCHIVE]',
+                                                updated_at = now()
+                                            WHERE guild_id = %s AND slot_number = %s AND slot_state = 'CONTESTED';
+                                        """, (expected_member_id, resolved_guild_id, slot_num))
+                                        if cur_t.rowcount != 1:
+                                            raise RuntimeError(
+                                                f"Guarded transition failed: Slot {slot_num} could not transition from CONTESTED to PENDING_ARCHIVE."
+                                            )
+                                        conn_trans.commit()
+                                finally:
+                                    if conn_trans:
+                                        try:
+                                            conn_trans.close()
+                                        except Exception:
+                                            pass
+
+                                # Re-fetch slot state after transition
+                                live_slots = supabase_service.get_roster_slots_map(resolved_guild_id)
+                                slot_check = live_slots.get(slot_num)
+                                live_state = slot_check.get("slot_state") if slot_check else None
+                                live_member_id = slot_check.get("member_id") if slot_check else None
+
+                            # Assertions BEFORE clearing DB row
+                            if live_state != "PENDING_ARCHIVE":
+                                raise RuntimeError(
+                                    f"Pre-clearance assertion failed: Slot {slot_num} must be in PENDING_ARCHIVE state "
+                                    f"before physical row clearing! Found: '{live_state}'"
+                                )
+
+                            if str(live_member_id) != str(expected_member_id):
+                                raise RuntimeError(
+                                    f"Pre-clearance assertion failed: Slot {slot_num} member_id '{live_member_id}' "
+                                    f"does not match expected member UUID '{expected_member_id}'! Aborting before physical clear."
+                                )
+
+                            # If physical row already has an occupant, snapshot and archive it
+                            has_physical_occupant = bool(sheet_rows[row_idx].get("ign")) if row_idx < len(sheet_rows) else False
+                            if has_physical_occupant:
+                                snapshot = {
+                                    "member_id": expected_member_id,
+                                    "guild_id": resolved_guild_id,
+                                    "slot_number": slot_num,
+                                    "sheet_row": target_row,
+                                    "operation_id": op_id,
+                                    "ign": row_ign,
+                                    "class": row_class,
+                                    "gear_rating": row_data[2] if len(row_data) > 2 else "",
+                                    "title": row_data[4] if len(row_data) > 4 else "",
+                                    "build": row_data[5] if len(row_data) > 5 else "",
+                                    "role": row_data[6] if len(row_data) > 6 else "",
+                                    "enhancements": ", ".join(row_data[25:28]) if len(row_data) > 27 else "",
+                                    "replaced_by": "SQL_IMPORT_DEACTIVATION",
+                                    "officer": "Automated_SQL_Reconciler",
+                                    "stats_json": str(row_data),
+                                }
+                                archived = sheets.archive_displaced_member(spreadsheet, snapshot)
+                                if not archived:
+                                    raise RuntimeError(f"Failed to archive pending slot member {row_ign} on row {target_row}.")
+
+                                # 2. Clear DB row A:AH
+                                db_clear_payload = [
+                                    {"range": f"A{target_row}:G{target_row}", "values": [[""] * 7]},
+                                    {"range": f"H{target_row}:P{target_row}", "values": [[""] * 9]},
+                                    {"range": f"Q{target_row}:Y{target_row}", "values": [[""] * 9]},
+                                    {"range": f"Z{target_row}:AB{target_row}", "values": [["", "", ""]]},
+                                    {"range": f"AC{target_row}:AH{target_row}", "values": [[False, "", "", "", "", ""]]},
+                                ]
+                                pace_sheets_api_call(db_ws.batch_update, db_clear_payload)
+
+                                # 3. Historical Attendance preservation:
+                                # Departed members' historical attendance rows on the Attendance tab are preserved.
+                                # Never clear A{target_row} blindly, as Attendance row positions do not match DB row positions.
+
+                            # 4. Verify physical row cells are now blank
+                            verify_cleared = pace_sheets_api_call(db_ws.get_values, f"A{target_row}:A{target_row}") or [[]]
+                            if verify_cleared and verify_cleared[0] and verify_cleared[0][0]:
+                                raise RuntimeError(f"Row {target_row} not cleared on Google Sheets after batch update!")
+
+                            # 5. DURABLE ARCHIVE PROOF VERIFICATION
+                            # CRITICAL: Never treat an empty physical row alone as proof of successful archival!
+                            # Before confirming a SQL slot as AVAILABLE, verify proof that the expected historical
+                            # occupant was durably archived for this guild, member UUID, sheet row, and operation.
+                            archive_proof = sheets.find_durable_archive_record(
+                                spreadsheet=spreadsheet,
+                                guild_id=resolved_guild_id,
+                                member_id=expected_member_id,
+                                sheet_row=target_row,
+                                operation_id=op_id,
+                            )
+                            if not archive_proof:
+                                # Fallback search by member_id & sheet_row across any operation
+                                archive_proof = sheets.find_durable_archive_record(
+                                    spreadsheet=spreadsheet,
+                                    guild_id=resolved_guild_id,
+                                    member_id=expected_member_id,
+                                    sheet_row=target_row,
+                                    operation_id=None,
+                                )
+
+                            if not archive_proof:
+                                logger.error(
+                                    f"CRITICAL SAFETY VIOLATION: Physical row {target_row} is blank, but NO "
+                                    f"durable archive proof was found for expected member {expected_member_id} on slot {slot_num}. "
+                                    f"Preserving slot {slot_num} as PENDING_ARCHIVE to prevent data loss."
+                                )
+                                raise RuntimeError(
+                                    f"Durable archive proof missing for member {expected_member_id} on slot {slot_num} (Row {target_row}). "
+                                    f"Slot retained as PENDING_ARCHIVE."
+                                )
+
+                            # 5b. Verify lease still held before committing SQL slot transition
+                            if not assert_lease_active(f"post_sheet_clear:slot_{slot_num}"):
+                                raise RuntimeError(f"Worker lease lost after clearing row {target_row}; aborting before SQL slot transition.")
+
+                            # 6. Confirm slot archived and cleared in SQL -> transitions to AVAILABLE
+                            res_clear = supabase_service.confirm_slot_archived_and_cleared_sql(
+                                resolved_guild_id, slot_num, expected_member_id
+                            )
+                            if not res_clear.get("success"):
+                                raise RuntimeError(f"Failed to confirm slot {slot_num} cleared in SQL: {res_clear.get('error')}")
+
+                            changes_applied += 1
+                            logger.info(
+                                f"Verified durable archive proof (Archive Row {archive_proof['row_number']}) for Row {target_row} ({row_ign}) "
+                                f"and transitioned Slot {slot_num} to AVAILABLE in SQL."
+                            )
+
+                        elif act["action"] == "assign_pending_member_slot":
+                            mem_id = act["member_id"]
+                            new_ign = act["ign"]
+                            new_class = act["class"]
+                            new_role = act.get("role", "DPS")
+
+                            # Pre-check lease before SQL slot allocation
+                            if not assert_lease_active(f"pre_slot_assign:{new_ign}"):
+                                raise RuntimeError(f"Worker lease lost before SQL slot assignment for {new_ign}.")
+
+                            # 1. Allocate lowest available slot in SQL
+                            res_assign = supabase_service.assign_roster_slot_sql(resolved_guild_id, mem_id)
+                            if not res_assign.get("success"):
+                                raise RuntimeError(f"Failed to assign roster slot for waiting member {new_ign}: {res_assign.get('error')}")
+
+                            assigned_slot = res_assign["slot_number"]
+                            target_row = res_assign["sheet_row"]
+
+                            # 2. Get approved stats gear score if available
+                            approved_gear = ""
+                            if approved_stats_map and mem_id in approved_stats_map:
+                                approved_gear = str(approved_stats_map[mem_id].get("stats", {}).get("gearRating") or "").strip()
+                            elif hasattr(supabase_service, "get_approved_member_stats"):
+                                st_block = supabase_service.get_approved_member_stats(mem_id)
+                                if st_block and st_block.get("stats"):
+                                    approved_gear = str(st_block["stats"].get("gearRating") or st_block["stats"].get("score") or "").strip()
+
+                            # 3. Write new recruit to Google Sheet DB tab ONLY if not already present on DB tab
+                            safe_ign = sheets.sanitize_sheet_cell_text(new_ign)
+                            safe_class = sheets.sanitize_sheet_cell_text(new_class)
+                            safe_role = sheets.sanitize_sheet_cell_text(new_role)
+
+                            already_on_sheet_row = next(
+                                (sm["row"] for sm in active_sheet_members if sm.get("sql_member", {}).get("id") == mem_id),
+                                None,
+                            )
+                            if already_on_sheet_row is not None:
+                                target_row = already_on_sheet_row
+                                logger.info(
+                                    f"Waiting member {new_ign} ({mem_id}) is already on DB row {target_row}; "
+                                    f"skipping duplicate DB row write."
+                                )
+                            else:
+                                # Never overwrite a row occupied by another active member when DB was sorted
+                                if (
+                                    0 <= target_row - 2 < len(sheet_rows)
+                                    and "sql_member" in sheet_rows[target_row - 2]
+                                    and vacant_sheet_rows
+                                ):
+                                    target_row = vacant_sheet_rows.pop(0)
+
+                                db_write_payload = [
+                                    {
+                                        "range": f"A{target_row}:G{target_row}",
+                                        "values": [[safe_ign, safe_class, approved_gear, "", "", "", safe_role]],
+                                    },
+                                    {"range": f"H{target_row}:P{target_row}", "values": [[""] * 9]},
+                                    {"range": f"Q{target_row}:Y{target_row}", "values": [[""] * 9]},
+                                    {"range": f"Z{target_row}:AB{target_row}", "values": [["", "", ""]]},
+                                    {"range": f"AC{target_row}:AH{target_row}", "values": [[False, "", "", "", "", ""]]},
+                                ]
+                                pace_sheets_api_call(db_ws.batch_update, db_write_payload, value_input_option="USER_ENTERED")
+
+                            # Write Attendance tab (insert on confirmed free row with standard formulas; fails closed)
+                            att_row = insert_new_member_attendance_row(spreadsheet, safe_ign)
+                            if not att_row:
+                                raise RuntimeError(f"Failed to insert member '{safe_ign}' on Attendance worksheet.")
+
+                            # 4. Verify physical row on DB tab
+                            v_row = pace_sheets_api_call(db_ws.get_values, f"A{target_row}:A{target_row}") or [[]]
+                            v_ign = v_row[0][0] if v_row and v_row[0] else ""
+                            if v_ign != safe_ign:
+                                raise RuntimeError(f"Verification failed: Expected '{safe_ign}' at row {target_row}, found '{v_ign}'")
+
+                            if not assert_lease_active(f"post_sheet_write:{new_ign}"):
+                                raise RuntimeError(f"Worker lease lost after writing {new_ign} to Sheets.")
+
+                            changes_applied += 1
+                            logger.info(
+                                f"Successfully allocated Slot {assigned_slot} (Row {target_row}) "
+                                f"and wrote {new_ign} to Google Sheets."
+                            )
+
+                        elif act["action"] == "assign_vacant_slot":
+                            mem_id = act["member_id"]
+                            new_ign = act["ign"]
+                            new_class = act["class"]
+                            new_role = act.get("role", "DPS")
+
+                            # 1. Check if member already has a slot in SQL
+                            assigned_slot = None
+                            target_row = None
+                            if roster_slots_map:
+                                for s_num, s_info in roster_slots_map.items():
+                                    if s_info.get("member_id") == mem_id:
+                                        assigned_slot = s_num
+                                        target_row = s_info.get("sheet_row")
+                                        break
+
+                            if not assigned_slot:
+                                res_assign = supabase_service.assign_roster_slot_sql(resolved_guild_id, mem_id)
+                                if not res_assign.get("success"):
+                                    raise RuntimeError(f"Failed to assign roster slot for missing member {new_ign}: {res_assign.get('error')}")
+                                assigned_slot = res_assign["slot_number"]
+                                target_row = res_assign["sheet_row"]
+
+                            # Never overwrite a row occupied by another active member when DB was sorted
+                            if (
+                                target_row is not None
+                                and 0 <= target_row - 2 < len(sheet_rows)
+                                and "sql_member" in sheet_rows[target_row - 2]
+                                and vacant_sheet_rows
+                            ):
+                                target_row = vacant_sheet_rows.pop(0)
+
+                            # 2. Get approved stats gear score if available
+                            approved_gear = ""
+                            if approved_stats_map and mem_id in approved_stats_map:
+                                approved_gear = str(approved_stats_map[mem_id].get("stats", {}).get("gearRating") or "").strip()
+                            elif hasattr(supabase_service, "get_approved_member_stats"):
+                                st_block = supabase_service.get_approved_member_stats(mem_id)
+                                if st_block and st_block.get("stats"):
+                                    approved_gear = str(st_block["stats"].get("gearRating") or st_block["stats"].get("score") or "").strip()
+
+                            # 3. Write member to Google Sheet DB tab at target_row
+                            safe_ign = sheets.sanitize_sheet_cell_text(new_ign)
+                            safe_class = sheets.sanitize_sheet_cell_text(new_class)
+                            safe_role = sheets.sanitize_sheet_cell_text(new_role)
+
+                            db_write_payload = [
+                                {
+                                    "range": f"A{target_row}:G{target_row}",
+                                    "values": [[safe_ign, safe_class, approved_gear, "", "", "", safe_role]],
+                                },
+                                {"range": f"H{target_row}:P{target_row}", "values": [[""] * 9]},
+                                {"range": f"Q{target_row}:Y{target_row}", "values": [[""] * 9]},
+                                {"range": f"Z{target_row}:AB{target_row}", "values": [["", "", ""]]},
+                                {"range": f"AC{target_row}:AH{target_row}", "values": [[False, "", "", "", "", ""]]},
+                            ]
+                            pace_sheets_api_call(db_ws.batch_update, db_write_payload, value_input_option="USER_ENTERED")
+
+                            # Write Attendance tab (insert on confirmed free row with standard formulas; fails closed)
+                            att_row = insert_new_member_attendance_row(spreadsheet, safe_ign)
+                            if not att_row:
+                                raise RuntimeError(f"Failed to insert member '{safe_ign}' on Attendance worksheet.")
+
+                            # 4. Verify physical row on DB tab
+                            v_row = pace_sheets_api_call(db_ws.get_values, f"A{target_row}:A{target_row}") or [[]]
+                            v_ign = v_row[0][0] if v_row and v_row[0] else ""
+                            if v_ign != safe_ign:
+                                raise RuntimeError(f"Verification failed: Expected '{safe_ign}' at row {target_row}, found '{v_ign}'")
+
+                            changes_applied += 1
+                            logger.info(
+                                f"Successfully placed missing member {new_ign} on Slot {assigned_slot} (Row {target_row}) on Google Sheets."
+                            )
+
+
+
+                        elif act["action"] == "archive_and_clear_ghost_row":
+                            target_row = act["row"]
+                            ghost_ign = act["ign"]
+                            ghost_row_data = sheet_rows[target_row - 2]["full_row"]
+
+                            # 1. Snapshot full row for ARCHIVE tab
+                            snapshot = {
+                                "ign": ghost_ign,
+                                "class": act["class"],
+                                "gear_rating": ghost_row_data[2] if len(ghost_row_data) > 2 else "",
+                                "title": ghost_row_data[4] if len(ghost_row_data) > 4 else "",
+                                "build": ghost_row_data[5] if len(ghost_row_data) > 5 else "",
+                                "role": ghost_row_data[6] if len(ghost_row_data) > 6 else "",
+                                "enhancements": ", ".join(ghost_row_data[25:28]) if len(ghost_row_data) > 27 else "",
+                                "replaced_by": "SQL_RECONCILIATION_VACANCY",
+                                "officer": "Automated_SQL_Reconciler",
+                                "stats_json": str(ghost_row_data),
+                            }
+                            archived = sheets.archive_displaced_member(spreadsheet, snapshot)
+                            if not archived:
+                                raise RuntimeError(f"Failed to archive ghost member {ghost_ign} on row {target_row}.")
+
+                            # 2. Clear DB row A:AH
+                            db_clear_payload = [
+                                {"range": f"A{target_row}:G{target_row}", "values": [[""] * 7]},
+                                {"range": f"H{target_row}:P{target_row}", "values": [[""] * 9]},
+                                {"range": f"Q{target_row}:Y{target_row}", "values": [[""] * 9]},
+                                {"range": f"Z{target_row}:AB{target_row}", "values": [["", "", ""]]},
+                                {"range": f"AC{target_row}:AH{target_row}", "values": [[False, "", "", "", "", ""]]},
+                            ]
+                            pace_sheets_api_call(db_ws.batch_update, db_clear_payload)
+
+                            # 3. Historical Attendance preservation:
+                            # Departed members' historical attendance rows on the Attendance tab are preserved.
+                            # Never clear A{target_row} blindly, as Attendance row positions do not match DB row positions.
+
+                            changes_applied += 1
+                            logger.info(f"Successfully archived and cleared ghost row {target_row} ({ghost_ign}).")
+
+                        elif act["action"] == "rename_sheet_member":
+                            target_row = act["row"]
+                            new_ign = act["new_ign"]
+                            pace_sheets_api_call(db_ws.update_acell, f"A{target_row}", new_ign)
+                            # Update Attendance tab (fails closed on missing, ambiguous, or failed rename)
+                            att_ws = pace_sheets_api_call(spreadsheet.worksheet, "Attendance")
+                            update_auxiliary_sheet_member_ign(att_ws, act["old_ign"], new_ign, act.get("aliases"), required=True)
+                            # Update Guidelines tab (fails closed on missing, ambiguous, or failed rename)
+                            gd_ws = pace_sheets_api_call(spreadsheet.worksheet, "Guidelines")
+                            update_auxiliary_sheet_member_ign(gd_ws, act["old_ign"], new_ign, act.get("aliases"), required=True)
+                            changes_applied += 1
+                            logger.info(f"Successfully updated renamed member at row {target_row}: {act['old_ign']} -> {new_ign}")
+
+                        elif act["action"] == "update_approved_stats":
+                            target_row = act["row"]
+                            diffs = act.get("differences", {})
+                            if "gear_rating" in diffs:
+                                new_gear = diffs["gear_rating"]["sql"]
+                                try:
+                                    d_gear = Decimal(str(new_gear).strip())
+                                    if d_gear.is_finite() and d_gear % 1 == 0:
+                                        new_gear = str(int(d_gear))
+                                except Exception:
+                                    pass
+                                pace_sheets_api_call(db_ws.update_acell, f"C{target_row}", new_gear)
+                            if "class" in diffs:
+                                new_class = diffs["class"]["sql"]
+                                pace_sheets_api_call(db_ws.update_acell, f"B{target_row}", new_class)
+
+                            # Also synchronize full approved stats payload, build_type, ultimate, and card flags
+                            mem_id = act.get("member_id")
+                            if mem_id and hasattr(sheets, "_build_member_stats_cell_updates"):
+                                st_record = (
+                                    approved_stats_map.get(mem_id)
+                                    if approved_stats_map is not None
+                                    else supabase_service.get_approved_member_stats(mem_id)
+                                )
+                                st_dict = (st_record or {}).get("stats") or {}
+                                extra_updates = [
+                                    u
+                                    for u in sheets._build_member_stats_cell_updates(st_dict, target_row)
+                                    if u.get("range") not in {f"B{target_row}", f"C{target_row}"}
+                                ]
+                                sql_m = next((m for m in active_sql_members if m.get("id") == mem_id), None)
+                                if isinstance(sql_m, dict):
+                                    build_val = str(sql_m.get("build_type") or "").strip()
+                                    if build_val and not any(u.get("range") == f"D{target_row}" for u in extra_updates):
+                                        extra_updates.append({
+                                            "range": f"D{target_row}",
+                                            "values": [[sheets.sanitize_sheet_cell_text(build_val)]],
+                                        })
+                                    if sql_m.get("has_ultimate") is not None:
+                                        extra_updates.append({
+                                            "range": f"AC{target_row}",
+                                            "values": [[bool(sql_m.get("has_ultimate"))]],
+                                        })
+                                    if sql_m.get("has_hydra") or sql_m.get("has_skel_worker"):
+                                        raw_full = (
+                                            sheet_rows[target_row - 2].get("full_row", [])
+                                            if 0 <= target_row - 2 < len(sheet_rows)
+                                            else []
+                                        )
+                                        existing_cards = [
+                                            str(c).strip()
+                                            for c in raw_full[30:34]
+                                            if str(c).strip() and str(c).strip().upper() != "FALSE"
+                                        ]
+                                        cards_updated = False
+                                        if sql_m.get("has_hydra") and not any("hydra" in c.lower() for c in existing_cards):
+                                            existing_cards.append("Hydra")
+                                            cards_updated = True
+                                        if sql_m.get("has_skel_worker") and not any(
+                                            "skeleton" in c.lower() or "skel" in c.lower() for c in existing_cards
+                                        ):
+                                            existing_cards.append("Skeleton Worker")
+                                            cards_updated = True
+                                        if cards_updated:
+                                            padded_cards = (existing_cards + ["", "", "", ""])[:4]
+                                            extra_updates.append({
+                                                "range": f"AE{target_row}:AH{target_row}",
+                                                "values": [padded_cards],
+                                            })
+                                if extra_updates:
+                                    pace_sheets_api_call(
+                                        db_ws.batch_update,
+                                        extra_updates,
+                                        value_input_option="USER_ENTERED",
+                                    )
+                            changes_applied += 1
+                            logger.info(f"Successfully updated approved stats for row {target_row} ({act['ign']}): {diffs}")
+
+                    except Exception as ex_act:
+                        err_msg = f"Error executing planned action {act}: {ex_act}"
+                        logger.error(err_msg, exc_info=True)
+                        execution_errors.append(err_msg)
+
+                if changes_applied > 0 and hasattr(sheets, "sort_db_roster_by_gear_rating"):
+                    try:
+                        sheets.sort_db_roster_by_gear_rating(spreadsheet, db_ws, resolved_guild_id)
+                    except Exception as e_sort:
+                        logger.warning(f"Post-reconciliation DB auto-sort note: {e_sort}")
+
+        # 8b. Pending Import Outbox Synchronization
+
+        rem_archive = []
+        rem_waiting = []
+        if hasattr(supabase_service, "get_pending_archive_slots"):
+            rem_archive = supabase_service.get_pending_archive_slots(resolved_guild_id)
+        if hasattr(supabase_service, "get_members_pending_slot_assignment"):
+            rem_waiting = supabase_service.get_members_pending_slot_assignment(resolved_guild_id)
+
+        if not dry_run and not execution_errors and not rem_archive and not rem_waiting and hasattr(supabase_service, "mark_guild_import_synced"):
+            if not assert_lease_active("outbox_synchronization"):
+                logger.critical("Worker lease lost before outbox sync. Retaining outbox as pending.")
+                execution_errors.append("Worker lease lost before outbox sync.")
+            else:
+                for imp in pending_imports:
+                    supabase_service.mark_guild_import_synced(imp["id"])
+                    logger.info(f"Marked pending guild import {imp['id']} as synced.")
+        elif pending_imports and (rem_archive or rem_waiting or execution_errors):
+            logger.info(
+                f"Outbox sync retained as 'pending': rem_archive={len(rem_archive)}, "
+                f"rem_waiting={len(rem_waiting)}, errors={len(execution_errors)}"
+            )
+
+        # 9. Update Telemetry
+        writes_enabled = getattr(config, "ENABLE_SHEETS_SYNC_WRITES", False)
+        status_val = "in_sync" if discrepancies_count == 0 else "discrepancies_detected"
+
+        result = {
+            "success": len(execution_errors) == 0,
+            "dry_run": dry_run,
+            "writes_enabled": writes_enabled,
+            "write_gate_active": not writes_enabled,
+            "safe_mode": not writes_enabled,
+            "sync_applied": (not dry_run) and (changes_applied > 0),
+            "outbox_synced": (not dry_run) and (len(pending_imports) > 0) and (len(execution_errors) == 0) and (len(rem_archive) == 0) and (len(rem_waiting) == 0),
+            "status": status_val,
+            "active_sql_count": active_count,
+            "sheet_occupied_count": len(sheet_rows) - len(vacant_sheet_rows),
+            "vacant_sheet_rows_count": len(vacant_sheet_rows),
+            "vacant_sheet_rows": vacant_sheet_rows,
+            "ghost_inactive_rows": [
+                {"row": g["row"], "ign": g["ign"], "reason": g["reason"]}
+                for g in ghost_inactive_rows
+            ],
+            "missing_from_sheet": [
+                {"id": m["id"], "ign": m["ign"]} for m in missing_from_sheet
+            ],
+            "stat_discrepancies": stat_discrepancies,
+            "fixture_violations": fixture_violations,
+            "planned_actions": planned_actions,
+            "changes_applied": changes_applied,
+            "pending_imports": [imp["id"] for imp in pending_imports],
+            "errors": execution_errors,
+        }
+
+        global _LAST_RECONCILIATION_TELEMETRY
+        _LAST_RECONCILIATION_TELEMETRY = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "status": status_val,
+            "dry_run": dry_run,
+            "writes_enabled": writes_enabled,
+            "write_gate_active": not writes_enabled,
+            "safe_mode": not writes_enabled,
+            "sync_applied": result["sync_applied"],
+            "outbox_synced": result["outbox_synced"],
+            "active_sql_count": active_count,
+            "sheet_occupied_count": result["sheet_occupied_count"],
+            "discrepancies_found": discrepancies_count,
+            "ghost_rows": [g["ign"] for g in ghost_inactive_rows],
+            "changes_applied": changes_applied,
+            "errors": execution_errors,
+        }
+
+        stop_heartbeat.set()
+        if heartbeat_thread and heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=1.0)
+
+        return result
+
+    async def reconcile_sql_to_sheets_async(
+        self, dry_run: bool = True, max_retries: int = 3
+    ) -> Dict[str, Any]:
+        """Async wrapper offloading reconciliation execution to worker thread."""
+        async with _ASYNC_RECONCILIATION_LOCK:
+            return await asyncio.to_thread(
+                self.reconcile_sql_to_sheets, dry_run=dry_run, max_retries=max_retries
+            )
+
+
+# Global singleton instance
+_DEFAULT_RECONCILER = RosterReconciler()
+
+
+def get_roster_reconciler(
+    guild_id: Optional[str] = None, sheet_id: Optional[str] = None
+) -> RosterReconciler:
+    if guild_id or sheet_id:
+        return RosterReconciler(guild_id=guild_id, sheet_id=sheet_id)
+    return _DEFAULT_RECONCILER
+
+
+def get_last_reconciliation_telemetry() -> Dict[str, Any]:
+    return dict(_LAST_RECONCILIATION_TELEMETRY)
+
+
+async def trigger_roster_sync_event(event_type: str, details: Optional[Dict[str, Any]] = None):
+    """
+    Event-driven trigger called after onboarding approval, deactivation, or stat update.
+    Executes in background without blocking the Discord interaction.
+    Safe First-Deployment Gate: Passes dry_run according to ENABLE_SHEETS_SYNC_WRITES.
+    """
+    logger.info(f"Triggering event-driven roster sync: event={event_type}, details={details}")
+    try:
+        reconciler = get_roster_reconciler()
+        writes_enabled = getattr(config, "ENABLE_SHEETS_SYNC_WRITES", False)
+        result = await reconciler.reconcile_sql_to_sheets_async(dry_run=not writes_enabled)
+        logger.info(f"Event-driven roster sync completed: status={result.get('status')}, dry_run={result.get('dry_run')}")
+    except Exception as e:
+        logger.error(f"Event-driven roster sync error: {e}", exc_info=True)
+
+
+async def check_and_process_pending_sync_request(reconciler) -> Optional[Dict[str, Any]]:
+    """
+    Checks public.guild_settings for an on-demand sync request dispatched from the Web Portal.
+    If a pending request is found, executes the reconciliation and records completion.
+    """
+    try:
+        with supabase_service.get_pg_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT key, value FROM public.guild_settings WHERE key IN (%s, %s, %s)",
+                    ('sheet_sync_requested_at', 'sheet_sync_completed_at', 'sheet_sync_status')
+                )
+                settings = dict(cur.fetchall())
+    except Exception as e:
+        logger.debug(f"Failed to query guild_settings for sync trigger: {e}")
+        return None
+
+    requested_at = settings.get('sheet_sync_requested_at')
+    completed_at = settings.get('sheet_sync_completed_at')
+    status = settings.get('sheet_sync_status')
+
+    if not requested_at or status != 'pending':
+        return None
+
+    if completed_at and completed_at >= requested_at:
+        return None
+
+    logger.info(f"🔄 On-demand Google Sheets sync request detected (requested_at={requested_at}). Executing...")
+
+    try:
+        with supabase_service.get_pg_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO public.guild_settings (key, value)
+                    VALUES ('sheet_sync_status', 'processing')
+                    ON CONFLICT (key) DO UPDATE SET value = 'processing'
+                """)
+                conn.commit()
+    except Exception as e:
+        logger.warning(f"Failed to update sheet_sync_status to processing in guild_settings: {e}")
+
+    writes_enabled = getattr(config, "ENABLE_SHEETS_SYNC_WRITES", False)
+    try:
+        result = await reconciler.reconcile_sql_to_sheets_async(dry_run=not writes_enabled)
+        res_json = json.dumps({
+            "status": result.get("status"),
+            "active_sql_count": result.get("active_sql_count"),
+            "changes_applied": result.get("changes_applied", 0),
+            "discrepancies": len(result.get("planned_actions", [])),
+        })
+
+        with supabase_service.get_pg_connection() as conn:
+            with conn.cursor() as cur:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                cur.execute("""
+                    INSERT INTO public.guild_settings (key, value)
+                    VALUES 
+                        ('sheet_sync_status', 'completed'),
+                        ('sheet_sync_completed_at', %s),
+                        ('sheet_sync_result', %s)
+                    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                """, (now_iso, res_json))
+                conn.commit()
+        logger.info(f"✅ On-demand Google Sheets sync completed: status={result.get('status')}, changes={result.get('changes_applied')}")
+        return result
+    except Exception as sync_err:
+        logger.error(f"❌ On-demand Google Sheets sync failed: {sync_err}", exc_info=True)
+        try:
+            with supabase_service.get_pg_connection() as conn:
+                with conn.cursor() as cur:
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    cur.execute("""
+                        INSERT INTO public.guild_settings (key, value)
+                        VALUES 
+                            ('sheet_sync_status', 'error'),
+                            ('sheet_sync_completed_at', %s),
+                            ('sheet_sync_result', %s)
+                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                    """, (now_iso, json.dumps({"error": str(sync_err)})))
+                    conn.commit()
+        except Exception:
+            pass
+        return None
+
+
+def format_reconciliation_action_summary(a: Dict[str, Any]) -> str:
+    """
+    Format a planned or applied reconciliation action into a concise, human-readable summary.
+    """
+    def _fmt_val(v: Any) -> str:
+        try:
+            num = float(str(v).replace(",", "").strip())
+            if num.is_integer():
+                return f"{int(num):,}"
+            return f"{num:,.2f}"
+        except (ValueError, TypeError):
+            return str(v)
+
+    act_name = a.get("action") or a.get("type") or "change"
+    ign = a.get("ign", "Unknown")
+    row = a.get("row")
+    row_str = f" (Row {row})" if row is not None else ""
+
+    if act_name == "update_approved_stats":
+        diffs = a.get("differences", {})
+        diff_strs = []
+        if "gear_rating" in diffs:
+            old_g = diffs["gear_rating"].get("sheet", "?")
+            new_g = diffs["gear_rating"].get("sql", "?")
+            diff_strs.append(f"Gear: {_fmt_val(old_g)} ➔ {_fmt_val(new_g)}")
+        if "class" in diffs:
+            old_c = diffs["class"].get("sheet", "?")
+            new_c = diffs["class"].get("sql", "?")
+            diff_strs.append(f"Class: {old_c} ➔ {new_c}")
+        for k, v in diffs.items():
+            if k not in ("gear_rating", "class") and isinstance(v, dict):
+                diff_strs.append(f"{k}: {v.get('sheet', '?')} ➔ {v.get('sql', '?')}")
+        detail = f" — {', '.join(diff_strs)}" if diff_strs else ""
+        return f"• Stat Sync: {ign}{row_str}{detail}"
+
+    if act_name == "rename_sheet_member":
+        return f"• Rename: {a.get('old_ign', ign)} ➔ {a.get('new_ign', '?')}{row_str}"
+
+    if act_name == "archive_and_clear_ghost_row":
+        cls_info = f", Class: {a.get('class')}" if a.get("class") else ""
+        return f"• Cleared Inactive Ghost: {ign}{row_str}{cls_info}"
+
+    if act_name == "archive_and_clear_pending_archive_slot":
+        slot_num = a.get("slot_number", "?")
+        target_ign = a.get("expected_ign") or ign or "Vacant"
+        return f"• Cleared Archived Slot #{slot_num}: {target_ign}{row_str}"
+
+    if act_name in ("assign_pending_member_slot", "assign_vacant_slot"):
+        cls_info = f" (Class: {a.get('class', 'N/A')})" if a.get("class") else ""
+        return f"• Placed Member: {ign}{cls_info}"
+
+    # Legacy or fallback
+    discord_str = f" (Discord: {a.get('discord_id')})" if a.get("discord_id") else ""
+    return f"• {act_name}: {ign}{row_str}{discord_str}"
+
+
+def check_auction_queue_parity_sync() -> Dict[str, Any]:
+    """
+    Synchronous parity check comparing non-test bid counts between Google Sheets and Supabase.
+    Returns dict with sheet_count, db_count, delta, in_sync.
+    """
+    sheet_count = 0
+    db_count = 0
+    try:
+        from services import sheets as sheets_service
+        client = sheets_service.get_gspread_client()
+        if client:
+            sheet_id = config.MASTER_ROSTER_SHEET_ID
+            tab_name = getattr(config, "GUILD_AUCTION_SHEET_TAB", "Guild Auction")
+            sh = client.open_by_key(sheet_id)
+            ws = sh.worksheet(tab_name)
+            all_rows = ws.get_all_values()
+            data_rows = all_rows[1:] if len(all_rows) > 1 else []
+            sheet_count = sum(
+                1 for r in data_rows
+                if len(r) > 6 and r[6].strip() and not r[6].strip().startswith("stg-test")
+            )
+    except Exception as e_sheet:
+        logger.warning(f"[Auction Watchdog] Could not read Google Sheet for auction parity check: {e_sheet}")
+        return {"error": str(e_sheet), "in_sync": True}
+
+    try:
+        from services.supabase_service import get_pg_connection
+        conn = get_pg_connection()
+        if conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) FROM public.auction_requests WHERE request_id NOT LIKE 'stg-test%'")
+                row = cur.fetchone()
+                db_count = int(row[0]) if row and row[0] is not None else 0
+            conn.close()
+    except Exception as e_db:
+        logger.warning(f"[Auction Watchdog] Could not query Supabase for auction parity check: {e_db}")
+        return {"error": str(e_db), "in_sync": True}
+
+    delta = abs(sheet_count - db_count)
+    in_sync = (delta == 0)
+    return {
+        "sheet_count": sheet_count,
+        "db_count": db_count,
+        "delta": delta,
+        "in_sync": in_sync,
+        "error": None
+    }
+
+
+async def verify_auction_queue_alignment(bot=None) -> Dict[str, Any]:
+    """
+    Asynchronous auction queue watchdog check.
+    Offloads synchronous gspread and SQL queries to a thread pool.
+    Dispatches warning alerts to Discord officers if parity drift is detected.
+    """
+    try:
+        parity = await asyncio.to_thread(check_auction_queue_parity_sync)
+        if parity.get("error"):
+            return parity
+
+        sheet_count = parity.get("sheet_count", 0)
+        db_count = parity.get("db_count", 0)
+        delta = parity.get("delta", 0)
+        in_sync = parity.get("in_sync", True)
+
+        if in_sync:
+            logger.info(f"✅ [Auction Watchdog] Parity verified: Sheet ({sheet_count}) == Supabase ({db_count}).")
+        else:
+            logger.warning(
+                f"⚠️ [Auction Watchdog] Auction queue drift detected: "
+                f"Sheet has {sheet_count} bids, Supabase has {db_count} bids (Delta: {delta})."
+            )
+            try:
+                import services.alert_service as alert_svc
+                await alert_svc.send_officer_alert(
+                    title="⚠️ [Auction Watchdog] Auction Data Drift Detected",
+                    description=(
+                        f"Periodic watchdog detected a **{delta}-row discrepancy** between the "
+                        f"Google Sheet Master Roster and Supabase PostgreSQL."
+                    ),
+                    severity="warning",
+                    fields=[
+                        {"name": "Google Sheet Bids", "value": f"`{sheet_count}`", "inline": True},
+                        {"name": "Supabase PostgreSQL Bids", "value": f"`{db_count}`", "inline": True},
+                        {"name": "Parity Delta", "value": f"⚠️ `{delta}` missing", "inline": True},
+                    ],
+                    category="auction_drift_warning",
+                )
+            except Exception as alert_err:
+                logger.warning(f"Failed to dispatch auction watchdog alert: {alert_err}")
+
+        return parity
+    except Exception as e:
+        logger.error(f"Error in verify_auction_queue_alignment: {e}", exc_info=True)
+        return {"error": str(e), "in_sync": True}
+
+
+async def run_periodic_reconciliation_loop(bot, interval_seconds: int = 1800):
+    """
+    Background periodic reconciliation loop running in Discord Bot.
+    Runs every `interval_seconds` (default 30 mins) to detect and log drift.
+    Also polls every 15 seconds to immediately process on-demand web portal requests.
+    Safe First-Deployment Gate: In safe mode, runs read-only with zero sheet writes.
+    """
+    await bot.wait_until_ready()
+    writes_enabled = getattr(config, "ENABLE_SHEETS_SYNC_WRITES", False)
+    logger.info(
+        f"Started periodic roster reconciliation loop (interval={interval_seconds}s, "
+        f"writes_enabled={writes_enabled}, safe_mode={not writes_enabled})."
+    )
+    reconciler = get_roster_reconciler()
+    while not bot.is_closed():
+        try:
+            writes_enabled = getattr(config, "ENABLE_SHEETS_SYNC_WRITES", False)
+            result = await reconciler.reconcile_sql_to_sheets_async(dry_run=not writes_enabled)
+            discrepancies = result.get('planned_actions', [])
+            logger.info(
+                f"Periodic roster reconciliation check: status={result.get('status')}, "
+                f"dry_run={result.get('dry_run')}, "
+                f"active_sql={result.get('active_sql_count')}, "
+                f"discrepancies={len(discrepancies)}"
+            )
+
+            # Continuous Auction Watchdog: Verify parity between Google Sheets and Supabase
+            try:
+                await verify_auction_queue_alignment(bot)
+            except Exception as auc_err:
+                logger.warning(f"Auction watchdog non-fatal error: {auc_err}")
+
+            if discrepancies:
+                try:
+                    import services.alert_service as alert_svc
+                    sample_diffs = "\n".join(
+                        format_reconciliation_action_summary(a)
+                        for a in discrepancies[:5]
+                    )
+                    if len(discrepancies) > 5:
+                        sample_diffs += f"\n... and {len(discrepancies) - 5} more"
+
+                    sync_applied = result.get("sync_applied", False)
+                    dry_run = result.get("dry_run", False)
+                    errors = result.get("errors", [])
+
+                    # TIER 1: Successful Live Auto-Sync to Google Sheets
+                    if sync_applied and not errors:
+                        changes_count = result.get("changes_applied", len(discrepancies))
+                        await alert_svc.send_officer_alert(
+                            title="✅ [Roster Sync] Google Sheets Mirror Updated",
+                            description=(
+                                f"Periodic reconciliation automatically synchronized **{changes_count}** "
+                                f"member update(s) to Google Sheets."
+                            ),
+                            severity="success",
+                            fields=[
+                                {"name": "Active SQL Members", "value": f"`{result.get('active_sql_count', 0)}`", "inline": True},
+                                {"name": "Updated Records", "value": f"`{changes_count}`", "inline": True},
+                                {"name": "Mirror Parity", "value": "✅ In Sync", "inline": True},
+                                {"name": "Sync Summary", "value": f"```{sample_diffs}```", "inline": False},
+                            ],
+                            category="roster_reconciliation_sync",
+                        )
+                    # TIER 2A: Write Execution Errors
+                    elif errors:
+                        err_summary = "\n".join(f"• {e}" for e in errors[:3])
+                        await alert_svc.send_officer_alert(
+                            title="⚠️ [Roster Sync] Sync Execution Errors",
+                            description=(
+                                f"Periodic reconciliation attempted to apply updates, but encountered **{len(errors)}** error(s)."
+                            ),
+                            severity="warning",
+                            fields=[
+                                {"name": "Active SQL Members", "value": f"`{result.get('active_sql_count', 0)}`", "inline": True},
+                                {"name": "Error Count", "value": f"`{len(errors)}`", "inline": True},
+                                {"name": "Errors", "value": f"```{err_summary}```", "inline": False},
+                                {"name": "Pending Actions", "value": f"```{sample_diffs}```", "inline": False},
+                            ],
+                            category="roster_reconciliation_error",
+                        )
+                    # TIER 2B: Dry Run / Safe Mode (Writes Gated) or Unapplied Discrepancies
+                    else:
+                        mode_note = " (Safe Mode / Dry Run)" if dry_run else ""
+                        desc = (
+                            f"Periodic reconciliation discovered **{len(discrepancies)}** discrepancy(ies). "
+                            f"Live writes are currently gated (`ENABLE_SHEETS_SYNC_WRITES=False`)."
+                            if dry_run else
+                            f"Periodic reconciliation discovered **{len(discrepancies)}** discrepancy(ies) "
+                            f"between authoritative SQL state and Google Sheets/cache."
+                        )
+                        await alert_svc.send_officer_alert(
+                            title=f"⚠️ [Roster Sync] Discrepancies Detected{mode_note}",
+                            description=desc,
+                            severity="warning",
+                            fields=[
+                                {"name": "Active SQL Members", "value": f"`{result.get('active_sql_count', 0)}`", "inline": True},
+                                {"name": "Discrepancy Count", "value": f"`{len(discrepancies)}`", "inline": True},
+                                {"name": "Sample Differences", "value": f"```{sample_diffs}```", "inline": False},
+                            ],
+                            category="roster_reconciliation_drift",
+                        )
+                except Exception as alert_err:
+                    logger.warning(f"Failed to dispatch reconciliation alert: {alert_err}")
+        except Exception as e:
+            logger.error(f"Error in periodic roster reconciliation loop: {e}", exc_info=True)
+            try:
+                import services.alert_service as alert_svc
+                await alert_svc.send_officer_alert(
+                    title="🚨 [CRITICAL] Roster Reconciliation Loop Error",
+                    description=f"Periodic reconciliation encountered an error: `{e}`",
+                    severity="critical",
+                    category="roster_reconciliation_error",
+                )
+            except Exception:
+                pass
+        await asyncio.sleep(interval_seconds)
+
+
+async def run_on_demand_sync_listener(bot, poll_interval_seconds: int = 15):
+    """
+    Dedicated background task polling public.guild_settings every `poll_interval_seconds`
+    for on-demand sync triggers requested via Web Portal.
+    """
+    await bot.wait_until_ready()
+    logger.info(f"Started on-demand roster sync listener (poll_interval={poll_interval_seconds}s).")
+    reconciler = get_roster_reconciler()
+    while not bot.is_closed():
+        try:
+            await check_and_process_pending_sync_request(reconciler)
+        except Exception as e:
+            logger.debug(f"Error in on-demand sync check: {e}")
+        await asyncio.sleep(poll_interval_seconds)

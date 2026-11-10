@@ -1,0 +1,94 @@
+# Environment and Credentials (CRITICAL - DO NOT COMMIT)
+.env
+.env.*
+!.env.example
+!.env.staging.template
+*.json
+scripts/remediation/*.json
+*.key
+*.pem
+ssh-key*
+ahc-guild-bot-*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+!vercel.json
+
+
+# SQLite Database
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+db_snapshots/
+
+# User Uploaded Gear Screenshots
+web/static/uploads/*
+!web/static/uploads/.gitkeep
+
+# Python Cache & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+ENV/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.vsix
+
+# Archives, Media & Spreadsheets (Prevent secret leaks and repo bloat)
+*.tar.gz
+*.tar
+*.zip
+*.mp4
+*.xlsx
+*.csv
+archive/
+
+# Temporary, Scratch & Harvested Media (~650MB - DO NOT COMMIT)
+/scratch/
+/attendance/
+/gearrating/
+/submissions/
+
+# Raw Screenshot Images (prevent repo bloat)
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+# Allow essential assets
+!assets/icons/**
+!assets/icons_ult/**
+!assets/stat_upload_tutorial.png
+!web/static/*.png
+!web/static/*.js
+!web/static/*.css
+!public/**
+!app/*.png
+
+# Node.js & Next.js Build Outputs
+node_modules/
+.next/
+out/
+dist/
+*.tsbuildinfo
+!package.json
+!package-lock.json
+
+
+.vercel
+
+
+# Temporary Deployment & Release Artifacts
+temp_deploy_isolated_website/
+.isolated_sql_sheets_sync_release/
+audit-output/
+releases/

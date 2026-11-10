@@ -1,0 +1,533 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  background: #020511;
+  --lunaris-blue: #075cff;
+  --lunaris-electric: #00a8ff;
+  --lunaris-gold: #d5a64b;
+  --lunaris-silver: #e6e8ed;
+  --font-heading: var(--font-outfit), Outfit, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-body: var(--font-inter), Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-height: 100%;
+  overflow-x: clip;
+}
+
+body {
+  position: relative;
+  min-height: 100%;
+  max-width: 100vw;
+  overflow-x: clip;
+  margin: 0;
+  background:
+    radial-gradient(circle at 50% -8%, rgba(0, 101, 255, 0.3), transparent 32%),
+    radial-gradient(circle at 16% 20%, rgba(0, 168, 255, 0.13), transparent 30%),
+    radial-gradient(circle at 84% 12%, rgba(213, 166, 75, 0.1), transparent 28%),
+    linear-gradient(135deg, rgba(5, 23, 69, 0.62), transparent 38%),
+    #020511;
+  color: var(--lunaris-silver);
+  font-family: var(--font-body);
+}
+
+h1,
+h2,
+h3,
+h4,
+.brand-title,
+.font-heading {
+  font-family: var(--font-heading);
+  letter-spacing: -0.015em;
+}
+
+body::before {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  content: "";
+  background:
+    linear-gradient(rgba(47, 116, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(47, 116, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(180deg, transparent, rgba(2, 5, 17, 0.86));
+  background-size: 42px 42px, 42px 42px, 100% 100%;
+  mask-image: radial-gradient(circle at 50% 18%, black 0%, transparent 68%);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+/* Native Dropdown Hardening (Dark Mode Default) */
+select option,
+select optgroup {
+  background-color: #08162f;
+  color: #f4f5f7;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--lunaris-gold);
+  outline-offset: 2px;
+}
+
+input::-ms-reveal,
+input::-ms-clear {
+  display: none;
+}
+
+.brand-crest {
+  position: relative;
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  clip-path: polygon(50% 0%, 91% 24%, 91% 74%, 50% 100%, 9% 74%, 9% 24%);
+  background:
+    linear-gradient(135deg, #f0d18c, #1675ff 46%, #0039b8 78%, #b47b24);
+  box-shadow:
+    0 0 0 1px rgba(232, 189, 103, 0.75),
+    0 0 26px rgba(22, 117, 255, 0.5),
+    0 0 44px rgba(0, 168, 255, 0.24);
+}
+
+.brand-crest::before {
+  position: absolute;
+  inset: 3px;
+  content: "";
+  clip-path: inherit;
+  background: #030816;
+}
+
+.brand-crest::after {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  width: 2px;
+  content: "";
+  background: linear-gradient(#f0d18c, #168cff, #f0d18c);
+  box-shadow: 0 0 18px rgba(0, 168, 255, 0.9);
+  transform: translateX(-50%);
+}
+
+.brand-crest svg {
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 0 8px rgba(0, 168, 255, 0.9));
+}
+
+.brand-title {
+  color: #f3f1ea;
+  text-shadow:
+    0 0 16px rgba(0, 112, 255, 0.6),
+    0 0 28px rgba(0, 168, 255, 0.34);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: #030816;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #123f9d, #0878e6);
+  border: 2px solid #030816;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #075cff, #d5a64b);
+}
+
+/* In-Game Sci-Fi OCR Scanner Laser Animation */
+@keyframes scanLaser {
+  0% {
+    top: 2%;
+    opacity: 0.3;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    top: 96%;
+    opacity: 0.3;
+  }
+}
+
+.animate-scan-laser {
+  position: absolute;
+  left: 0;
+  right: 0;
+  animation: scanLaser 2.2s ease-in-out infinite alternate;
+  will-change: top, opacity;
+}
+
+/* Prevent Tailwind .space-y-* / .space-x-* sibling combinators from offsetting full-viewport fixed overlays */
+.fixed.inset-0,
+.fixed.inset-x-0 {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+/* ==========================================================================
+   CREAM MODE (WARM PARCHMENT / IVORY THEME) — html[data-theme="cream"]
+   ========================================================================== */
+html[data-theme="cream"] {
+  color-scheme: light;
+  background: #f5efe2;
+  --lunaris-silver: #1c1917;
+  --lunaris-gold: #b47b24;
+}
+
+html[data-theme="cream"] body {
+  background:
+    radial-gradient(circle at 50% -8%, rgba(213, 166, 75, 0.18), transparent 36%),
+    radial-gradient(circle at 16% 20%, rgba(7, 92, 255, 0.06), transparent 32%),
+    radial-gradient(circle at 84% 12%, rgba(180, 123, 36, 0.12), transparent 30%),
+    linear-gradient(180deg, #f8f3e8 0%, #f3ecdc 100%);
+  color: #1c1917;
+}
+
+html[data-theme="cream"] body::before {
+  background:
+    linear-gradient(rgba(162, 110, 37, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(162, 110, 37, 0.06) 1px, transparent 1px),
+    linear-gradient(180deg, transparent, rgba(245, 239, 226, 0.6));
+  background-size: 42px 42px, 42px 42px, 100% 100%;
+}
+
+html[data-theme="cream"] .brand-title {
+  color: #1c1917;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+html[data-theme="cream"] ::-webkit-scrollbar-track {
+  background: #ebe3d2;
+}
+
+html[data-theme="cream"] ::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #b8a88a, #9c8a6b);
+  border: 2px solid #ebe3d2;
+}
+
+html[data-theme="cream"] ::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #8c7a5b, #b47b24);
+}
+
+/* 1. Primary Surfaces, Cards, Panels & Headers */
+html[data-theme="cream"] header {
+  background-color: #f7f1e3 !important;
+  border-color: #d6cbb5 !important;
+  box-shadow: 0 4px 20px rgba(60, 45, 20, 0.08) !important;
+}
+
+html[data-theme="cream"] .bg-slate-950,
+html[data-theme="cream"] [class*="bg-slate-950/"],
+html[data-theme="cream"] [class*="bg-[#02050f]"],
+html[data-theme="cream"] [class*="bg-[#030714]"],
+html[data-theme="cream"] [class*="bg-[#030816]"],
+html[data-theme="cream"] [class*="bg-[#040a1c]"],
+html[data-theme="cream"] [class*="bg-[#050811]"],
+html[data-theme="cream"] [class*="bg-[#050b1d]"],
+html[data-theme="cream"] [class*="bg-[#060a14]"],
+html[data-theme="cream"] [class*="bg-[#060e24]"],
+html[data-theme="cream"] [class*="bg-[#070b16]"],
+html[data-theme="cream"] [class*="bg-[#080d1a]"],
+html[data-theme="cream"] [class*="bg-[#090e1c]"],
+html[data-theme="cream"] [class*="bg-[#0a0f1d]"] {
+  background-color: #fbf8f1 !important;
+}
+
+html[data-theme="cream"] .bg-slate-900,
+html[data-theme="cream"] [class*="bg-slate-900/"],
+html[data-theme="cream"] [class*="bg-[#0b1329]"] {
+  background-color: #f2ead9 !important;
+}
+
+html[data-theme="cream"] .bg-slate-800,
+html[data-theme="cream"] [class*="bg-slate-800/"],
+html[data-theme="cream"] .bg-slate-700 {
+  background-color: #e6dcc8 !important;
+}
+
+html[data-theme="cream"] thead,
+html[data-theme="cream"] thead tr,
+html[data-theme="cream"] thead th {
+  background-color: #ece3d2 !important;
+  color: #44403c !important;
+  border-color: #cfc2a9 !important;
+}
+
+html[data-theme="cream"] tbody tr:hover {
+  background-color: #f3ecdc !important;
+}
+
+/* Preserve smoky translucent overlay on full-viewport modal backdrops */
+html[data-theme="cream"] .fixed.inset-0[class*="bg-black/"],
+html[data-theme="cream"] .fixed.inset-0[class*="bg-slate-950/"],
+html[data-theme="cream"] .fixed.inset-0[class*="bg-[#020"],
+html[data-theme="cream"] .fixed.inset-0[class*="bg-[#030"] {
+  background-color: rgba(28, 25, 23, 0.52) !important;
+}
+
+/* 2. Borders, Rings & Table Dividers */
+html[data-theme="cream"] .border-slate-900,
+html[data-theme="cream"] .border-slate-800,
+html[data-theme="cream"] [class*="border-slate-800/"],
+html[data-theme="cream"] .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
+html[data-theme="cream"] [class*="divide-slate-800/"] > :not([hidden]) ~ :not([hidden]) {
+  border-color: #d8ceb8 !important;
+}
+
+html[data-theme="cream"] .border-slate-700,
+html[data-theme="cream"] [class*="border-slate-700/"],
+html[data-theme="cream"] .border-slate-600 {
+  border-color: #c4b69c !important;
+}
+
+/* 3. Typography & Contrast Remapping */
+html[data-theme="cream"] .text-white,
+html[data-theme="cream"] .text-slate-50,
+html[data-theme="cream"] .text-slate-100,
+html[data-theme="cream"] .text-slate-200 {
+  color: #1c1917 !important;
+}
+
+html[data-theme="cream"] .text-slate-300 {
+  color: #332e2a !important;
+}
+
+html[data-theme="cream"] .text-slate-400 {
+  color: #57534e !important;
+}
+
+html[data-theme="cream"] .text-slate-500,
+html[data-theme="cream"] .text-slate-600 {
+  color: #78716c !important;
+}
+
+/* Protect pure white text inside solid CTA buttons & badges */
+html[data-theme="cream"] .bg-blue-600,
+html[data-theme="cream"] .bg-blue-600 *,
+html[data-theme="cream"] .bg-blue-500,
+html[data-theme="cream"] .bg-blue-500 *,
+html[data-theme="cream"] .bg-emerald-600,
+html[data-theme="cream"] .bg-emerald-600 *,
+html[data-theme="cream"] .bg-emerald-500,
+html[data-theme="cream"] .bg-emerald-500 *,
+html[data-theme="cream"] .bg-rose-600,
+html[data-theme="cream"] .bg-rose-600 *,
+html[data-theme="cream"] .bg-rose-500,
+html[data-theme="cream"] .bg-rose-500 *,
+html[data-theme="cream"] .bg-amber-600,
+html[data-theme="cream"] .bg-amber-600 *,
+html[data-theme="cream"] .bg-purple-600,
+html[data-theme="cream"] .bg-purple-600 *,
+html[data-theme="cream"] .bg-indigo-600,
+html[data-theme="cream"] .bg-indigo-600 *,
+html[data-theme="cream"] [class*="bg-[#5865F2]"],
+html[data-theme="cream"] [class*="bg-[#5865F2]"] *,
+html[data-theme="cream"] [class*="from-blue-950"],
+html[data-theme="cream"] [class*="from-blue-950"] * {
+  color: #ffffff !important;
+}
+
+/* 4. Text Boxes (<input>, <textarea>) & Native Dropdowns (<select>, <option>, <optgroup>) */
+html[data-theme="cream"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+html[data-theme="cream"] textarea,
+html[data-theme="cream"] select {
+  background-color: #fffdf8 !important;
+  color: #1c1917 !important;
+  border-color: #c4b69c !important;
+  caret-color: #075cff;
+}
+
+html[data-theme="cream"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"])::placeholder,
+html[data-theme="cream"] textarea::placeholder {
+  color: #8c8275 !important;
+}
+
+html[data-theme="cream"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):hover,
+html[data-theme="cream"] textarea:hover,
+html[data-theme="cream"] select:hover {
+  border-color: #a89676 !important;
+}
+
+html[data-theme="cream"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):focus,
+html[data-theme="cream"] textarea:focus,
+html[data-theme="cream"] select:focus {
+  border-color: #075cff !important;
+  box-shadow: 0 0 0 2px rgba(7, 92, 255, 0.14) !important;
+}
+
+html[data-theme="cream"] input:disabled,
+html[data-theme="cream"] textarea:disabled,
+html[data-theme="cream"] select:disabled {
+  background-color: #eae2d3 !important;
+  color: #78716c !important;
+}
+
+html[data-theme="cream"] input[type="checkbox"],
+html[data-theme="cream"] input[type="radio"] {
+  accent-color: #075cff;
+}
+
+html[data-theme="cream"] select option,
+html[data-theme="cream"] select optgroup {
+  background-color: #fbf8f1 !important;
+  color: #1c1917 !important;
+}
+
+/* 5. All 15 Class Badges, Alert Banners & Tinted Surfaces */
+html[data-theme="cream"] [class*="bg-rose-950"] {
+  background-color: #ffe4e6 !important;
+}
+html[data-theme="cream"] [class*="bg-red-950"],
+html[data-theme="cream"] [class*="bg-[#120508]"] {
+  background-color: #fee2e2 !important;
+}
+html[data-theme="cream"] [class*="bg-sky-950"],
+html[data-theme="cream"] [class*="bg-blue-950"] {
+  background-color: #e0f2fe !important;
+}
+html[data-theme="cream"] [class*="bg-indigo-950"] {
+  background-color: #e0e7ff !important;
+}
+html[data-theme="cream"] [class*="bg-cyan-950"] {
+  background-color: #cffafe !important;
+}
+html[data-theme="cream"] [class*="bg-amber-950"],
+html[data-theme="cream"] [class*="bg-[#1c1206]"] {
+  background-color: #fef3c7 !important;
+}
+html[data-theme="cream"] [class*="bg-yellow-950"] {
+  background-color: #fef9c3 !important;
+}
+html[data-theme="cream"] [class*="bg-emerald-950"] {
+  background-color: #d1fae5 !important;
+}
+html[data-theme="cream"] [class*="bg-lime-950"] {
+  background-color: #ecfccb !important;
+}
+html[data-theme="cream"] [class*="bg-purple-950"] {
+  background-color: #f3e8ff !important;
+}
+html[data-theme="cream"] [class*="bg-orange-950"],
+html[data-theme="cream"] [class*="bg-orange-900"] {
+  background-color: #ffedd5 !important;
+}
+html[data-theme="cream"] [class*="bg-[#2d1205]"],
+html[data-theme="cream"] [class*="bg-[#3e1a06]"] {
+  background-color: #f3e5d8 !important;
+}
+
+/* 6. Deepened Jewel/Ink Text Colors for Class Names, Badges & Tinted Buttons */
+html[data-theme="cream"] .text-rose-100,
+html[data-theme="cream"] .text-rose-200,
+html[data-theme="cream"] .text-rose-300,
+html[data-theme="cream"] .text-rose-400 {
+  color: #be123c !important;
+}
+
+html[data-theme="cream"] .text-red-100,
+html[data-theme="cream"] .text-red-200,
+html[data-theme="cream"] .text-red-300,
+html[data-theme="cream"] .text-red-400 {
+  color: #b91c1c !important;
+}
+
+html[data-theme="cream"] .text-sky-100,
+html[data-theme="cream"] .text-sky-200,
+html[data-theme="cream"] .text-sky-300,
+html[data-theme="cream"] .text-sky-400,
+html[data-theme="cream"] .text-ether-300 {
+  color: #0369a1 !important;
+}
+
+html[data-theme="cream"] .text-blue-100,
+html[data-theme="cream"] .text-blue-200,
+html[data-theme="cream"] .text-blue-300,
+html[data-theme="cream"] .text-blue-400,
+html[data-theme="cream"] [class*="text-blue-100/"],
+html[data-theme="cream"] [class*="text-blue-200/"] {
+  color: #1d4ed8 !important;
+}
+
+html[data-theme="cream"] .text-indigo-100,
+html[data-theme="cream"] .text-indigo-200,
+html[data-theme="cream"] .text-indigo-300,
+html[data-theme="cream"] .text-indigo-400 {
+  color: #4338ca !important;
+}
+
+html[data-theme="cream"] .text-cyan-100,
+html[data-theme="cream"] .text-cyan-200,
+html[data-theme="cream"] .text-cyan-300,
+html[data-theme="cream"] .text-cyan-400 {
+  color: #0e7490 !important;
+}
+
+html[data-theme="cream"] .text-amber-100,
+html[data-theme="cream"] .text-amber-200,
+html[data-theme="cream"] .text-amber-300,
+html[data-theme="cream"] .text-amber-400,
+html[data-theme="cream"] [class*="text-amber-300/"],
+html[data-theme="cream"] .text-relic-300,
+html[data-theme="cream"] [class*="text-relic-300/"] {
+  color: #b45309 !important;
+}
+
+html[data-theme="cream"] .text-yellow-100,
+html[data-theme="cream"] .text-yellow-200,
+html[data-theme="cream"] .text-yellow-300,
+html[data-theme="cream"] .text-yellow-400 {
+  color: #a16207 !important;
+}
+
+html[data-theme="cream"] .text-emerald-100,
+html[data-theme="cream"] .text-emerald-200,
+html[data-theme="cream"] .text-emerald-300,
+html[data-theme="cream"] .text-emerald-400 {
+  color: #047857 !important;
+}
+
+html[data-theme="cream"] .text-lime-100,
+html[data-theme="cream"] .text-lime-200,
+html[data-theme="cream"] .text-lime-300,
+html[data-theme="cream"] .text-lime-400 {
+  color: #3f6212 !important;
+}
+
+html[data-theme="cream"] .text-purple-100,
+html[data-theme="cream"] .text-purple-200,
+html[data-theme="cream"] .text-purple-300,
+html[data-theme="cream"] .text-purple-400 {
+  color: #6d28d9 !important;
+}
+
+html[data-theme="cream"] .text-orange-100,
+html[data-theme="cream"] .text-orange-200,
+html[data-theme="cream"] .text-orange-300,
+html[data-theme="cream"] .text-orange-400 {
+  color: #c2410c !important;
+}

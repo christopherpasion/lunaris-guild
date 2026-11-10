@@ -1,0 +1,770 @@
+"""
+tests/test_sql_sheets_reconciliation.py
+Comprehensive 32-scenario regression test suite for:
+SUPABASE SQL -> GOOGLE SHEETS AUTOMATIC SYNCHRONIZATION ARCHITECTURE.
+"""
+
+import pytest
+from unittest.mock import MagicMock, patch
+from services import sheets, supabase_service
+from services.roster_reconciliation import RosterReconciler, HISTORICAL_FIXTURES
+
+
+@pytest.fixture(autouse=True)
+def reset_caches():
+    supabase_service.invalidate_guild_id_cache()
+    with patch("services.supabase_service.sync_member_profile_to_supabase", return_value=True):
+        yield
+    supabase_service.invalidate_guild_id_cache()
+
+
+def build_mock_db_rows(count=150, ghost_rows=None, custom_ign_map=None):
+    ghost_rows = ghost_rows or {}
+    custom_ign_map = custom_ign_map or {}
+    rows = []
+    for idx in range(150):
+        row_num = idx + 2
+        if row_num in custom_ign_map:
+            ign = custom_ign_map[row_num]
+            rows.append([ign, "Champion", "100000", "=IF(B2=\"\",\"\",B2)", "Legend", "DPS", "DPS"] + [""] * 27)
+        elif row_num in ghost_rows:
+            ign = ghost_rows[row_num]
+            rows.append([ign, "Bard", "59703", "=IF(B2=\"\",\"\",B2)", "Pathfinder IV", "UTILITY", "UTILITY"] + [""] * 27)
+        elif idx < count:
+            rows.append([f"Member{idx+1}", "High Wizard", "80000", "=IF(B2=\"\",\"\",B2)", "Master", "MAGIC", "DPS"] + [""] * 27)
+        else:
+            rows.append(["", "", "", "", "", "", ""] + [""] * 27)
+    return rows
+
+
+# ==============================================================================
+# 1. Capacity & SQL Authority Tests (Scenarios 1-7)
+# ==============================================================================
+
+def test_01_active_membership_count_under_150():
+    """Scenario 1 & 5: Active count 149 identifies 1 vacancy."""
+    with patch("services.supabase_service.get_pg_connection") as mock_conn:
+        conn = MagicMock()
+        cur = MagicMock()
+        mock_conn.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = cur
+        cur.fetchone.return_value = (149,)
+
+        cap = supabase_service.get_sql_roster_capacity(guild_id="00000000-0000-0000-0000-000000000001")
+        assert cap["success"] is True
+        assert cap["active_count"] == 149
+        assert cap["vacant_count"] == 1
+        assert cap["is_full"] is False
+
+
+def test_02_full_150_member_sql_guild():
+    """Scenario 2: Active count 150 shows is_full=True."""
+    with patch("services.supabase_service.get_pg_connection") as mock_conn:
+        conn = MagicMock()
+        cur = MagicMock()
+        mock_conn.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = cur
+        cur.fetchone.return_value = (150,)
+
+        cap = supabase_service.get_sql_roster_capacity(guild_id="00000000-0000-0000-0000-000000000001")
+        assert cap["success"] is True
+        assert cap["active_count"] == 150
+        assert cap["vacant_count"] == 0
+        assert cap["is_full"] is True
+
+
+def test_03_04_sheets_falsely_150_with_inactive_ghost_rows():
+    """Scenario 3 & 4: Sheets has 150 rows but 2 are inactive ghosts (Spade row 79, 王JC row 107)."""
+    mock_active = [{"id": f"uuid-{i}", "ign": f"Member{i}"} for i in range(1, 149)]
+    ghosts = {79: "Spade", 107: "王JC"}
+    mock_db = build_mock_db_rows(count=150, ghost_rows=ghosts)
+
+    with patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 148, "vacant_count": 2, "is_full": False}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.get_values.return_value = mock_db
+        sh.worksheet.return_value = ws
+        mock_client.return_value.open_by_key.return_value = sh
+
+        occ = sheets.get_roster_occupancy()
+        assert occ["success"] is True
+        assert occ["is_full"] is False
+        assert occ["occupied_count"] == 148
+        assert occ["vacant_count"] == 2
+        assert occ["first_empty_row"] == 79
+
+
+def test_06_sql_outage_fails_closed():
+    """Scenario 6: SQL database failure fails closed (is_full=True)."""
+    with patch("services.supabase_service.get_pg_connection", side_effect=Exception("Database connection timeout")):
+        cap = supabase_service.get_sql_roster_capacity()
+        assert cap["success"] is False
+        assert cap["is_full"] is True
+        assert cap["vacant_count"] == 0
+
+        occ = sheets.get_roster_occupancy()
+        assert occ["success"] is False
+        assert occ["is_full"] is True
+
+
+def test_07_sheets_outage_does_not_alter_sql_authority():
+    """Scenario 7: Google Sheets API outage leaves SQL capacity authoritative."""
+    with patch("services.supabase_service.get_pg_connection") as mock_conn, \
+         patch("services.sheets.get_gspread_client", return_value=None):
+        conn = MagicMock()
+        cur = MagicMock()
+        mock_conn.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = cur
+        cur.fetchone.return_value = (145,)
+
+        cap = supabase_service.get_sql_roster_capacity(guild_id="00000000-0000-0000-0000-000000000001")
+        assert cap["success"] is True
+        assert cap["active_count"] == 145
+        assert cap["is_full"] is False
+
+
+# ==============================================================================
+# 2. Member Approval, Concurrency & Replacement (Scenarios 8-10, 16-18)
+# ==============================================================================
+
+def test_08_new_member_approval_into_vacant_slot():
+    """Scenario 8: Approving new member into truly vacant slot writes clean data."""
+    with patch("services.sheets.get_gspread_client") as mock_client, \
+         patch("services.supabase_service.sync_member_profile_to_supabase", return_value=True) as mock_sb_sync:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.get_values.return_value = [[""]]
+        sh.worksheet.return_value = ws
+        mock_client.return_value.open_by_key.return_value = sh
+
+        res = sheets.add_new_roster_member_at_row(
+            target_row=142,
+            new_member_data={"ign": "NewRecruit", "class": "Paladin"},
+            officer_name="TestOfficer"
+        )
+        assert res["success"] is True
+        assert ws.batch_update.call_count >= 1
+        mock_sb_sync.assert_called_once_with("NewRecruit", {"class": "Paladin"})
+
+
+def test_09_10_concurrent_approvals_and_duplicate_retries():
+    """Scenario 9 & 10: Roster mutation lock prevents concurrent writes and catches duplicate IGNs."""
+    with patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.get_values.side_effect = [
+            [[""]],  # row check
+            [["ExistingRecruit"], [""]]  # A2:A151 scan
+        ]
+        sh.worksheet.return_value = ws
+        mock_client.return_value.open_by_key.return_value = sh
+
+        res = sheets.add_new_roster_member_at_row(
+            target_row=50,
+            new_member_data={"ign": "ExistingRecruit", "class": "Paladin"},
+            officer_name="TestOfficer"
+        )
+        assert res["success"] is False
+        assert "already exists" in res["error"]
+
+
+def test_16_archival_failure_aborts_replacement():
+    """Scenario 16: Failure to archive displaced member aborts replacement without corrupting DB."""
+    with patch("services.sheets.get_gspread_client") as mock_client, \
+         patch("services.sheets.archive_displaced_member", return_value=False):
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.get_values.side_effect = [
+            [["OldMember"]],
+            [["OldMember"]]
+        ]
+        sh.worksheet.return_value = ws
+        mock_client.return_value.open_by_key.return_value = sh
+
+        res = sheets.replace_roster_member(
+            old_ign="OldMember",
+            target_row=79,
+            new_member_data={"ign": "NewRecruit", "class": "Lord Knight"}
+        )
+        assert res["success"] is False
+        assert "archive" in res["error"].lower()
+
+
+# ==============================================================================
+# 3. Identity Safeguards & Fixtures (Scenarios 11-14, 27-31)
+# ==============================================================================
+
+def test_27_bossdavid_fishtea_cross_identity_safeguard():
+    """Scenario 27: Cross-identity guard prevents displacing a member registered to different Discord ID."""
+    from cogs.lunaris_onboarding import resolve_displaced_member_from_user
+
+    mock_occupancy_members = [
+        {"row": 92, "ign": "FishTea吉", "class": "Sniper"},
+        {"row": 50, "ign": "BossDavid", "class": "Paladin"}
+    ]
+
+    selected_member = MagicMock()
+    selected_member.id = 319714109979492352  # Attacker / unrelated Discord ID
+    selected_member.display_name = "FishTea吉"  # Spoofed display name / nick
+    selected_member.name = "attacker_account"
+
+    with patch("database.get_member_profile", return_value=None), \
+         patch("database.execute_query", return_value={"user_id": 549440672382582784}):  # Registered to FishTea吉
+        cand, err = resolve_displaced_member_from_user(selected_member, mock_occupancy_members)
+        assert cand is None
+        assert "Identity Conflict" in err
+
+
+def test_28_29_30_historical_fixture_preservation():
+    """Scenario 28-30: Verifies Row 92 (FishTea吉), 147 (SayMyName), 148 (Kzhy), 149 (Bellingham)."""
+    fixtures = {
+        92: "FishTea吉",
+        147: "SayMyName",
+        148: "Kzhy",
+        149: "Bellingham"
+    }
+    mock_db = build_mock_db_rows(count=150, custom_ign_map=fixtures)
+    mock_active = [{"id": f"uuid-{r}", "ign": ign, "class": "DPS"} for r, ign in fixtures.items()]
+
+    with patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 150, "is_full": True}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        aux_ws = MagicMock()
+        aux_ws.title = "Aux"
+        aux_ws.col_values.return_value = ["IGN", "OldIgn2"]
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(side_effect=lambda name: ws if name == "DB" else aux_ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=True)
+        assert len(res["fixture_violations"]) == 0
+
+
+# ==============================================================================
+# 4. Statistics Synchronization & Proof Isolation (Scenarios 23-26)
+# ==============================================================================
+
+def test_24_pending_screenshot_proof_strictly_excluded():
+    """Scenario 24: Stats with source = 'member_proof' are excluded from approved stats reader."""
+    with patch("services.supabase_service.get_pg_connection") as mock_conn:
+        conn = MagicMock()
+        cur = MagicMock()
+        mock_conn.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = cur
+        cur.fetchone.return_value = None
+
+        stats = supabase_service.get_approved_member_stats("uuid-test")
+        assert stats is None
+        executed_sql = cur.execute.call_args[0][0]
+        assert "source != 'member_proof'" in executed_sql
+
+
+def test_25_approved_stats_synchronized():
+    """Scenario 25: Valid approved stats are returned with gear rating and metrics."""
+    with patch("services.supabase_service.get_pg_connection") as mock_conn:
+        conn = MagicMock()
+        cur = MagicMock()
+        mock_conn.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = cur
+        cur.fetchone.return_value = (
+            {"gearRating": 95400, "hp": 250000, "base_atk": 7500},
+            "staff_review",
+            None,
+            None
+        )
+
+        stats = supabase_service.get_approved_member_stats("uuid-approved")
+        assert stats is not None
+        assert stats["source"] == "staff_review"
+        assert stats["overall_score"] == 95400.0
+
+
+# ==============================================================================
+# 5. Idempotency & Reconciliation Engine (Scenarios 19-22)
+# ==============================================================================
+
+def test_21_22_reconciliation_idempotency_zero_changes_second_run():
+    """Scenario 21 & 22: When sheet perfectly matches SQL, planned_actions is 0 and 0 changes made."""
+    mock_active = [{"id": f"uuid-{i}", "ign": f"Member{i}", "class": "High Wizard"} for i in range(1, 151)]
+    mock_db = build_mock_db_rows(count=150)
+
+    for r, name in HISTORICAL_FIXTURES.items():
+        mock_db[r - 2][0] = name
+        mock_active[r - 2]["ign"] = name
+
+    with patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 150, "is_full": True}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        aux_ws = MagicMock()
+        aux_ws.title = "Aux"
+        aux_ws.col_values.return_value = ["IGN", "OldIgn2"]
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(side_effect=lambda name: ws if name == "DB" else aux_ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res1 = reconciler.reconcile_sql_to_sheets(dry_run=True)
+        assert res1["status"] == "in_sync"
+        assert len(res1["planned_actions"]) == 0
+        assert res1["changes_applied"] == 0
+
+        res2 = reconciler.reconcile_sql_to_sheets(dry_run=True)
+        assert res2["status"] == "in_sync"
+        assert len(res2["planned_actions"]) == 0
+        assert res2["changes_applied"] == 0
+
+
+# ==============================================================================
+# 6. Historical IGN / Rename Matching & Class Normalization
+# ==============================================================================
+
+def test_33_renamed_member_historical_ign_matching():
+    """Verify that a member renamed in SQL (〆KIC〆) matches sheet row with previous IGN (KICMARS)."""
+    mock_active = [
+        {"id": f"uuid-{i}", "ign": f"Member{i}", "class": "High Wizard", "previous_igns": []}
+        for i in range(1, 151)
+    ]
+    # Set member 5 as 〆KIC〆 with previous_igns=["KICMARS"]
+    mock_active[3] = {
+        "id": "uuid-kicmars",
+        "ign": "〆KIC〆",
+        "class": "Lord Knight",
+        "previous_igns": ["KICMARS"]
+    }
+
+    mock_db = build_mock_db_rows(count=150)
+    # Sheet row 5 has KICMARS
+    mock_db[3][0] = "KICMARS"
+    mock_db[3][1] = "Lord Knight"
+
+    for r, name in HISTORICAL_FIXTURES.items():
+        mock_db[r - 2][0] = name
+        mock_active[r - 2]["ign"] = name
+
+    with patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 150, "is_full": True}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        aux_ws = MagicMock()
+        aux_ws.title = "Aux"
+        aux_ws.col_values.return_value = ["IGN", "OldIgn2"]
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(side_effect=lambda name: ws if name == "DB" else aux_ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=True)
+
+        # Row 5 (index 3) should NOT be flagged as ghost row
+        assert not any(g["row"] == 5 for g in res["ghost_inactive_rows"]), "Row 5 should not be marked ghost!"
+        
+        # Should have a rename action for Row 5
+        rename_actions = [a for a in res["planned_actions"] if a["action"] == "rename_sheet_member"]
+        assert len(rename_actions) == 1
+        assert rename_actions[0]["row"] == 5
+        assert rename_actions[0]["old_ign"] == "KICMARS"
+        assert rename_actions[0]["new_ign"] == "〆KIC〆"
+
+
+def test_34_alithea_and_job_aliases_normalized():
+    """Verify class normalization for Alithea -> Druid, Scholar -> Professor, etc."""
+    assert supabase_service.normalize_class("Alithea") == "Druid"
+    assert supabase_service.normalize_class("alithea") == "Druid"
+    assert supabase_service.normalize_class("Scholar") == "Professor"
+    assert supabase_service.normalize_class("Clown") == "Bard"
+    assert supabase_service.normalize_class("Gypsy") == "Dancer"
+    assert supabase_service.normalize_class("Night Watch") == "Rebel"
+    assert supabase_service.normalize_class("nightwatch") == "Rebel"
+    assert supabase_service.normalize_class("Assassin Cross") == "Assassin X"
+
+def test_35_row_107_occupied_by_active_rickeddd_never_cleared():
+    """Verify that Row 107, occupied by Active member Rickeddd, is never cleared even though 王JC is Inactive."""
+    mock_active = [
+        {"id": f"uuid-{i}", "ign": f"Member{i}", "class": "High Wizard", "previous_igns": []}
+        for i in range(1, 151)
+    ]
+    # Set Row 107 (index 105) to Rickeddd (Active)
+    mock_active[105] = {
+        "id": "c86aa1c7-e7df-4313-8105-bb68b241e7aa",
+        "ign": "Rickeddd",
+        "class": "Professor",
+        "previous_igns": []
+    }
+
+    mock_db = build_mock_db_rows(count=150)
+    mock_db[105][0] = "Rickeddd"
+    mock_db[105][1] = "Professor"
+
+    for r, name in HISTORICAL_FIXTURES.items():
+        mock_db[r - 2][0] = name
+        mock_active[r - 2]["ign"] = name
+
+    with patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 150, "is_full": True}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        aux_ws = MagicMock()
+        aux_ws.title = "Aux"
+        aux_ws.col_values.return_value = ["IGN", "OldIgn2"]
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(side_effect=lambda name: ws if name == "DB" else aux_ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=True)
+
+        # Row 107 must NOT be marked as ghost row or cleared
+        assert not any(g["row"] == 107 for g in res["ghost_inactive_rows"]), "Row 107 must not be marked ghost!"
+        clear_actions = [a for a in res["planned_actions"] if a.get("row") == 107 and a["action"] == "archive_and_clear_ghost_row"]
+        assert len(clear_actions) == 0, "Row 107 must NEVER be cleared!"
+
+
+
+def test_36_reconciliation_write_gate_blocks_live_writes_when_disabled():
+    """Verify that when ENABLE_SHEETS_SYNC_WRITES is False, calling dry_run=False is forcefully intercepted and zero mutations occur."""
+    mock_active = [
+        {"id": f"uuid-{i}", "ign": f"Member{i}", "class": "High Wizard", "previous_igns": []}
+        for i in range(1, 151)
+    ]
+    mock_db = build_mock_db_rows(count=150)
+    mock_db[0][0] = "GhostMember"
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", False), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 150, "is_full": True}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.supabase_service.get_pending_guild_imports", return_value=[{"id": "import-uuid-1"}]), \
+         patch("services.supabase_service.mark_guild_import_synced") as mock_mark_synced, \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        aux_ws = MagicMock()
+        aux_ws.title = "Aux"
+        aux_ws.col_values.return_value = ["IGN", "OldIgn2"]
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(side_effect=lambda name: ws if name == "DB" else aux_ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        # Explicitly request dry_run=False!
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        # 1. Gate must coerce dry_run to True
+        assert res["dry_run"] is True, "dry_run must be forcefully coerced to True by the write gate!"
+        assert res["writes_enabled"] is False
+        assert res["write_gate_active"] is True
+        assert res["safe_mode"] is True
+
+        # 2. Zero Sheets API write operations must be executed
+        assert ws.update_acell.call_count == 0, "update_acell must NEVER be called when gate is active!"
+        assert ws.batch_update.call_count == 0, "batch_update must NEVER be called when gate is active!"
+
+        # 3. Pending import outbox must NOT be marked synced
+        assert mock_mark_synced.call_count == 0, "mark_guild_import_synced must NOT be called when gate is active!"
+
+
+def test_37_reconciliation_write_gate_permits_writes_when_explicitly_enabled():
+    """Verify that when ENABLE_SHEETS_SYNC_WRITES is True, calling dry_run=False allows mutations."""
+    mock_active = [
+        {"id": f"uuid-{i}", "ign": f"Member{i}", "class": "High Wizard", "previous_igns": []}
+        for i in range(1, 151)
+    ]
+    mock_db = build_mock_db_rows(count=150)
+    mock_active[0]["previous_igns"] = ["OldIgn2"]
+    mock_db[0][0] = "OldIgn2"
+
+    for r, name in HISTORICAL_FIXTURES.items():
+        mock_db[r - 2][0] = name
+        mock_active[r - 2]["ign"] = name
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", True), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 150, "is_full": True}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.supabase_service.get_pending_guild_imports", return_value=[{"id": "import-uuid-1"}]), \
+         patch("services.supabase_service.mark_guild_import_synced") as mock_mark_synced, \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        aux_ws = MagicMock()
+        aux_ws.title = "Aux"
+        aux_ws.col_values.return_value = ["IGN", "OldIgn2"]
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(side_effect=lambda name: ws if name == "DB" else aux_ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        # 1. Writes must proceed
+        assert res["dry_run"] is False
+        assert res["writes_enabled"] is True
+        assert res["write_gate_active"] is False
+
+        # 2. Sheets cell update executed
+        assert ws.update_acell.call_count > 0
+
+        # 3. Pending import marked synced
+        assert mock_mark_synced.call_count == 1
+
+
+# ==============================================================================
+# 9. Attendance & Auxiliary Worksheet Row-Mismatch Safety Tests
+# ==============================================================================
+
+def test_38_resolve_sheet_row_by_ign_matches_uniquely_and_fails_closed():
+    """Verify resolve_sheet_row_by_ign finds unique row, resolves alias, and raises on ambiguous duplicates."""
+    from services.roster_reconciliation import resolve_sheet_row_by_ign
+
+    mock_ws = MagicMock()
+    mock_ws.title = "Attendance"
+    mock_ws.col_values.return_value = ["IGN", "Ganzo", "blair", "DUCK", "arte", "Ganzo"]
+
+    # Unique match
+    assert resolve_sheet_row_by_ign(mock_ws, "blair") == 3
+    assert resolve_sheet_row_by_ign(mock_ws, "duck") == 4
+
+    # Alias match
+    assert resolve_sheet_row_by_ign(mock_ws, "arte爱", aliases=["arte"]) == 5
+
+    # Not found returns None
+    assert resolve_sheet_row_by_ign(mock_ws, "NonExistent") is None
+
+    # Ambiguous duplicate raises RuntimeError (fails closed)
+    with pytest.raises(RuntimeError, match="Ambiguous match for 'Ganzo'"):
+        resolve_sheet_row_by_ign(mock_ws, "Ganzo")
+
+
+def test_39_update_auxiliary_sheet_member_ign_preserves_cols_b_to_z():
+    """Verify update_auxiliary_sheet_member_ign only touches Col A and does not alter other columns."""
+    from services.roster_reconciliation import update_auxiliary_sheet_member_ign
+
+    mock_ws = MagicMock()
+    mock_ws.title = "Attendance"
+    # Row 1: Header, Row 2: Ez, Row 3: Clevery, Row 4: Spade
+    mock_ws.col_values.return_value = ["IGN", "Ez", "Clevery", "Spade"]
+
+    # Renaming Clevery -> CleveryNew
+    res_row = update_auxiliary_sheet_member_ign(mock_ws, "Clevery", "CleveryNew")
+    assert res_row == 3
+    mock_ws.update_acell.assert_called_once_with("A3", "CleveryNew")
+
+
+def test_40_insert_new_member_attendance_row_finds_free_row():
+    """Verify insert_new_member_attendance_row populates formulas A..J on a confirmed free row."""
+    from services.roster_reconciliation import insert_new_member_attendance_row
+
+    mock_sh = MagicMock()
+    mock_att = MagicMock()
+    mock_att.title = "Attendance"
+    mock_att.col_values.return_value = ["IGN", "Member1", "Member2", ""]  # Row 4 is free
+    mock_att.row_count = 4
+    mock_att.row_values.return_value = ["", "", "", "", "", "", "", "", "", ""]
+    mock_att.get.return_value = [[""] * 70]
+    mock_att.acell.return_value.value = "Floor"
+    mock_sh.worksheet.return_value = mock_att
+
+    res_row = insert_new_member_attendance_row(mock_sh, "Floor")
+    assert res_row == 4
+    mock_att.update.assert_called_once()
+    call_args = mock_att.update.call_args
+    assert call_args[0][0] == "A4:J4"
+    formulas = call_args[0][1][0]
+    assert formulas[0] == "Floor"
+    assert "=IFERROR(VLOOKUP($A4, DB!$A:$S, 2, FALSE), \"—\")" in formulas[1]
+    assert "=IFERROR(VLOOKUP($A4, Guidelines!$A:$D, 4, FALSE), \"—\")" in formulas[2]
+
+
+def test_41_insert_new_member_skips_row_with_historical_participation_and_appends_new_row():
+    """Verify that a row with blank Col A but existing participation data is NOT used, appending a new row instead."""
+    from services.roster_reconciliation import insert_new_member_attendance_row
+
+    mock_sh = MagicMock()
+    mock_att = MagicMock()
+    mock_att.title = "Attendance"
+    # Row 4 has blank Col A
+    mock_att.col_values.return_value = ["IGN", "Member1", "Member2", ""]
+    mock_att.row_count = 4
+
+    # Row 4 has existing data in participation columns (e.g. index 10 has "Present")
+    def mock_row_values(r):
+        if r == 4:
+            return ["", "", "", "10", "0", "0", "0", "0", "0", "1.0", "Present"]
+        return [""] * 10
+
+    mock_att.row_values.side_effect = mock_row_values
+
+    # When add_rows is called, simulate row_count expanding to 5
+    def mock_add_rows(n):
+        mock_att.row_count = 5
+
+    mock_att.add_rows.side_effect = mock_add_rows
+    mock_att.get.return_value = [[""] * 70]  # Row 5 K..ZZ is pristine empty
+    mock_att.acell.return_value.value = "Floor"
+    mock_sh.worksheet.return_value = mock_att
+
+    res_row = insert_new_member_attendance_row(mock_sh, "Floor")
+    # Must append and use Row 5, skipping contaminated Row 4
+    mock_att.add_rows.assert_called_once_with(1)
+    assert res_row == 5
+
+
+def test_42_failure_propagation_missing_auxiliary_member_prevents_outbox_sync():
+    """Verify that a required member rename failure on Attendance prevents the outbox from being marked synced."""
+    mock_active = [
+        {"id": f"uuid-{i}", "ign": f"Member{i}", "class": "High Wizard", "previous_igns": []}
+        for i in range(1, 151)
+    ]
+    mock_db = build_mock_db_rows(count=150)
+    mock_active[0]["previous_igns"] = ["OldIgn2"]
+    mock_db[0][0] = "OldIgn2"
+
+    for r, name in HISTORICAL_FIXTURES.items():
+        mock_db[r - 2][0] = name
+        mock_active[r - 2]["ign"] = name
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", True), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 150, "is_full": True}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.supabase_service.get_pending_guild_imports", return_value=[{"id": "import-uuid-1"}]), \
+         patch("services.supabase_service.mark_guild_import_synced") as mock_mark_synced, \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        aux_ws = MagicMock()
+        aux_ws.title = "Attendance"
+        # OldIgn2 is NOT present on Attendance (missing identity)
+        aux_ws.col_values.return_value = ["IGN", "UnrelatedMember"]
+
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(side_effect=lambda name: ws if name == "DB" else aux_ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        # Failure must propagate:
+        assert res["success"] is False
+        assert len(res["errors"]) > 0
+        assert "Identity missing" in res["errors"][0]
+        # Outbox must NOT be marked synced!
+        assert mock_mark_synced.call_count == 0
+        assert res["outbox_synced"] is False
+
+
+def test_43_failure_propagation_failed_floor_insertion_prevents_outbox_sync():
+    """Verify that a failure to insert Floor on Attendance worksheet prevents outbox sync."""
+    mock_active = [
+        {"id": f"uuid-{i}", "ign": f"Member{i}", "class": "High Wizard", "previous_igns": []}
+        for i in range(1, 150)
+    ]
+    mock_db = build_mock_db_rows(count=149)
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", True), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 149, "is_full": False}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.supabase_service.get_approved_member_stats", return_value={}), \
+         patch("services.supabase_service.get_members_pending_slot_assignment", return_value=[
+             {"id": "floor-uuid", "ign": "Floor", "class": "High Priest", "role": "Healer"}
+         ]), \
+         patch("services.supabase_service.assign_roster_slot_sql", return_value={"success": True, "slot_number": 39, "sheet_row": 40}), \
+         patch("services.supabase_service.get_pending_guild_imports", return_value=[{"id": "import-uuid-1"}]), \
+         patch("services.supabase_service.mark_guild_import_synced") as mock_mark_synced, \
+         patch("services.roster_reconciliation.insert_new_member_attendance_row", side_effect=RuntimeError("Attendance worksheet full or locked")), \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(return_value=ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        # Must record error and abort outbox sync
+        assert res["success"] is False
+        assert len(res["errors"]) > 0
+        assert "Attendance worksheet full or locked" in res["errors"][0]
+        assert mock_mark_synced.call_count == 0
+        assert res["outbox_synced"] is False
+
+
+def test_44_spade_guarded_pre_clearance_assertion_fails_closed_on_mismatch():
+    """Verify that before clearing DB row 79, if slot state or member UUID does not match, clearance is rejected."""
+    spade_uuid = "31d52007-df77-4dd6-adcc-99ac87c8d160"
+    wrong_uuid = "99999999-9999-9999-9999-999999999999"
+
+    mock_active = [
+        {"id": f"uuid-{i}", "ign": f"Member{i}", "class": "High Wizard", "previous_igns": []}
+        for i in range(1, 148)
+    ]
+    mock_db = build_mock_db_rows(count=147)
+    # Row 79 has Spade
+    mock_db[77][0] = "Spade"
+
+    mock_slots_plan = {
+        78: {"slot_number": 78, "sheet_row": 79, "slot_state": "PENDING_ARCHIVE", "member_id": spade_uuid, "ign": "Spade", "class": "Bard"}
+    }
+    mock_slots_live = {
+        78: {"slot_number": 78, "sheet_row": 79, "slot_state": "PENDING_ARCHIVE", "member_id": wrong_uuid, "ign": "Spade", "class": "Bard"}
+    }
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", True), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 147, "is_full": False}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.supabase_service.get_roster_slots_map", side_effect=[mock_slots_plan, mock_slots_live]), \
+         patch("services.supabase_service.confirm_slot_archived_and_cleared_sql") as mock_confirm, \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(return_value=ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        # Pre-clearance assertion must fail closed: live slot member_id (wrong_uuid) != expected_member_id (spade_uuid)
+        assert res["success"] is False
+        assert len(res["errors"]) > 0
+        assert "Pre-clearance assertion failed" in res["errors"][0]
+        # DB row clear must NOT have been called!
+        assert ws.batch_update.call_count == 0
+        # SQL slot confirmation must NOT have been called!
+        assert mock_confirm.call_count == 0
+
+

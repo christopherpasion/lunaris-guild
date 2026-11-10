@@ -1,0 +1,31 @@
+services:
+  bot:
+    build: .
+    container_name: ahc_discord_bot
+    restart: always
+    mem_limit: 1024m
+    mem_reservation: 256m
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+        reservations:
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      # Persistent local SQLite database storage
+      - ./data:/app/data
+      # Database backup storage
+      - ./backups:/app/backups
+      # Optional: Mount Google Service Account credentials read-only if Google Sheets sync is enabled
+      # - ./ahc-guild-bot-creds.json:/app/google_creds.json:ro
+    environment:
+      - DB_PATH=/app/data/onboarding.db
+      - PYTHONUNBUFFERED=1
+    env_file:
+      - path: .env
+        required: false

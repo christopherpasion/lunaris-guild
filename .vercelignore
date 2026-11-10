@@ -1,0 +1,65 @@
+# Python backend & Discord bot
+/bot.py
+/config.py
+/database.py
+/server.py
+/requirements.txt
+/runtime.txt
+/Dockerfile
+/docker-compose.yml
+/cogs/
+/db/
+/services/
+/web/
+/scripts/
+/tests/
+__pycache__/
+*.py
+.pytest_cache/
+
+# Private Credentials & Sensitive Keys (Crucial Security Protection)
+*.key
+*.pem
+*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+!vercel.json
+.env
+.env.*
+.env.vercel
+
+# Local Databases, Backups, and Snapshots
+*.db
+*.db-journal
+*.db-wal
+/onboarding.db
+/backups/
+/db_snapshots/
+
+# Heavy Assets, Submissions, Audits, Videos, Spreadsheets (Anchor to root only)
+/gearrating/
+/attendance/
+/submissions/
+/scratch/
+/assets/
+/archive/
+/audit-output/
+*.xlsx
+*.csv
+*.mp4
+*.pdf
+
+# Documentation & Agent Configs
+/README.md
+/PRIVACY.md
+/TERMS.md
+/PROJECT_HISTORY_SUMMARY.md
+/AGENTS.md
+/docs/
+/.agents/
+
+# Explicit Whitelist Guards: Guarantee Next.js App Router, Components, and Assets are NEVER ignored
+!app/**
+!src/**
+!public/**

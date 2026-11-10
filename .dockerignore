@@ -1,0 +1,56 @@
+# Version control
+.git
+.gitignore
+
+# Environment & Credentials (NEVER bundle secrets into images)
+.env
+.env.*
+*.key
+*.pem
+*.json
+!package.json
+!vercel.json
+!data/readiness_cache.json
+
+# Local Databases, Backups, and Snapshots
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
+db_snapshots/
+backups/
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.pytest_cache/
+
+# Node.js, Frontend Build Artifacts & Web App Files (Bot container only needs Python code)
+node_modules/
+.next/
+*.tsbuildinfo
+app/
+src/
+public/
+coverage/
+dist/
+build/
+.turbo/
+
+# Project Audits, Scratch, and Heavy Assets
+audit-output/
+scratch/
+submissions/
+archive/
+attendance/
+gearrating/
+tests/
+docs/
+*.xlsx
+*.csv
+*.mp4
+*.pdf
