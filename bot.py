@@ -600,6 +600,22 @@ async def sync_cmd(ctx: commands.Context):
             pass
 
 
+@bot.event
+async def on_command_error(ctx: commands.Context, error: commands.CommandError):
+    """Suppress CommandNotFound noise from casual `!` messages and handle prefix command failures cleanly."""
+    if isinstance(error, commands.CommandNotFound):
+        return
+    if isinstance(error, (commands.MissingPermissions, commands.CheckFailure)):
+        logger.info("Prefix command '%s' denied for user %s: %s", getattr(ctx.command, "name", "unknown"), getattr(ctx.author, "id", "unknown"), error)
+        return
+    logger.error(
+        "Unhandled prefix command error in %s: %s",
+        getattr(ctx.command, "name", "unknown"),
+        error,
+        exc_info=error,
+    )
+
+
 
 
 _INSTANCE_LOCK_FH = None

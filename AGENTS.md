@@ -23,7 +23,7 @@
 ### Repositories & Remotes:
 - **Active Working Remote (`origin`)**: `https://github.com/christopherpasion/lunaris-guild.git`
 - **Cold Archival Remote (`archive-onboarding`)**: `https://github.com/christopherpasion/lunaris-onboarding.git` (Houses the complete 457-commit historical audit trail).
-- **Single-Commit Invariant on `lunaris-guild/main`**: The primary branch on `lunaris-guild` is maintained as a clean, single squashed commit (`git commit --amend` and `git push --force origin main`) so external collaborators see a pristine Day-1 repository.
+- **Incremental Commit Workflow on `lunaris-guild/main`**: The primary branch on `lunaris-guild` uses standard incremental commits and fast-forward pushes (`git push origin main`). Never squash with `git commit --amend` or force-push (`git push --force`) shared `main`.
 
 ### Production Topology:
 - **Web Portal**: Next.js 16 (App Router) deployed on Vercel (`https://www.lunaris-guild.online`).

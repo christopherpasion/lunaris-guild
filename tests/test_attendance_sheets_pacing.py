@@ -1,5 +1,6 @@
 import asyncio
 import time
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
@@ -128,6 +129,7 @@ def async_test(coro):
 @async_test
 async def test_interactive_attendance_view_burst_protection_and_debounced_refresh(monkeypatch):
     """Verify that rapid successive clicks trigger burst protection and debounced embed refresh."""
+    future_date_utc7 = (datetime.now(timezone(timedelta(hours=7))) + timedelta(days=2)).strftime("%Y-%m-%d")
     view = InteractiveAttendanceView(
         event_title="Guild League",
         host_mention="@Officer",
@@ -135,7 +137,7 @@ async def test_interactive_attendance_view_burst_protection_and_debounced_refres
         start_time="20:00",
         close_time="22:00",
         event_id="test-event-uuid",
-        event_date_utc7="2026-11-10"
+        event_date_utc7=future_date_utc7,
     )
 
     # Mock member IGN resolution and DB signup
@@ -151,6 +153,7 @@ async def test_interactive_attendance_view_burst_protection_and_debounced_refres
     mock_inter1.user.id = 1001
     mock_inter1.message = mock_msg
     mock_inter1.response.is_done.return_value = False
+    mock_inter1.response.send_message = AsyncMock()
     mock_inter1.response.edit_message = AsyncMock()
 
     await view._handle_signup_interaction(mock_inter1, True)

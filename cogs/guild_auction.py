@@ -13,6 +13,7 @@ import config
 import database
 from services.auction_parser import parse_auction_post, sanitize_item_name, canonicalize_item_name
 import services.sheets as ss
+from services.sheets_queue import pace_sheets_api_call, classify_sheets_exception
 from services.discord_utils import UserEphemeralManager, is_officer, COMMANDER_ROLE_ID, ResilientView
 from services.supabase_service import (
     sync_auction_requests_to_supabase,
@@ -1114,6 +1115,8 @@ class GuildAuction(commands.Cog):
         self._sync_lock = asyncio.Lock()
         self._web_ingest_lock = asyncio.Lock()
         self._sticky_lock = asyncio.Lock()
+        self._sync_cooldown_until: float = 0.0
+        self._consecutive_transient_sync_failures: int = 0
         self._debounce_sticky_task: Optional[asyncio.Task] = None
         self._self_deleting_sticky_ids: set[int] = set()
         self._announced_award_ids: Dict[str, float] = {}
@@ -1854,6 +1857,8 @@ class GuildAuction(commands.Cog):
         """Synchronizes unsynced auction units and checks for officer Status updates in Google Sheet."""
         if self._sync_lock.locked():
             return
+        if time.monotonic() < getattr(self, "_sync_cooldown_until", 0.0):
+            return
 
         async with self._sync_lock:
             try:
@@ -1870,6 +1875,9 @@ class GuildAuction(commands.Cog):
                 # Run blocking gspread calls in executor
                 result = await loop.run_in_executor(None, self._sync_sheets_worker, unsynced, tab_name)
 
+                self._consecutive_transient_sync_failures = 0
+                self._sync_cooldown_until = 0.0
+
                 if result and result.get("changes_detected"):
                     # 1. Trigger immediate sticky embed refresh in auction channel
                     channel_id = getattr(config, "GUILD_AUCTION_CHANNEL_ID", 1556068360784191588)
@@ -1881,7 +1889,31 @@ class GuildAuction(commands.Cog):
                     for unit in result.get("awarded_units", []):
                         self.bot.loop.create_task(self._notify_awarded_unit(unit))
             except Exception as e:
-                logger.error(f"Error in auction sheet sync: {e}")
+                retryable, status_code, retry_after = classify_sheets_exception(e)
+                is_transient_sheets_err = retryable and (
+                    status_code in (429, 500, 502, 503, 504)
+                    or "429" in str(e)
+                    or "quota" in str(e).lower()
+                )
+                if is_transient_sheets_err:
+                    self._consecutive_transient_sync_failures = getattr(self, "_consecutive_transient_sync_failures", 0) + 1
+                    cooldown_sec = (
+                        min(120.0, float(retry_after))
+                        if retry_after and float(retry_after) > 0
+                        else min(120.0, 30.0 * (2 ** min(2, self._consecutive_transient_sync_failures - 1)))
+                    )
+                    self._sync_cooldown_until = time.monotonic() + cooldown_sec
+                    msg = (
+                        f"Transient Google Sheets error in auction sheet sync "
+                        f"(attempt {self._consecutive_transient_sync_failures}, cooling down {cooldown_sec:.0f}s): {e}"
+                    )
+                    if self._consecutive_transient_sync_failures >= 3:
+                        logger.error(msg)
+                    else:
+                        logger.warning(msg)
+                else:
+                    self._consecutive_transient_sync_failures = 0
+                    logger.error(f"Error in auction sheet sync: {e}")
 
     async def _notify_awarded_unit(self, unit: Dict[str, Any]):
         """Notifies the winning member and advances the queue when an item is marked Awarded in Google Sheets."""
@@ -1950,10 +1982,10 @@ class GuildAuction(commands.Cog):
 
     def _sync_sheets_worker(self, unsynced: List[Dict[str, Any]], tab_name: str) -> Dict[str, Any]:
         gc = ss.get_gspread_client()
-        sh = gc.open_by_key(config.MASTER_ROSTER_SHEET_ID)
-        ws = sh.worksheet(tab_name)
+        sh = pace_sheets_api_call(gc.open_by_key, config.MASTER_ROSTER_SHEET_ID)
+        ws = pace_sheets_api_call(sh.worksheet, tab_name)
 
-        all_values = ws.get_all_values()
+        all_values = pace_sheets_api_call(ws.get_all_values)
         if not all_values:
             return {"changes_detected": False, "awarded_units": [], "quarantined_duplicates": []}
 
@@ -2113,8 +2145,8 @@ class GuildAuction(commands.Cog):
         self._sync_cycle_count = getattr(self, "_sync_cycle_count", 0) + 1
         if self._sync_cycle_count % 4 in (0, 1):
             try:
-                db_ws = sh.worksheet("DB")
-                db_igns = [r[0].strip() for r in db_ws.get_values("A2:A151") if r and r[0].strip()]
+                db_ws = pace_sheets_api_call(sh.worksheet, "DB")
+                db_igns = [r[0].strip() for r in pace_sheets_api_call(db_ws.get_values, "A2:A151") if r and r[0].strip()]
                 if db_igns:
                     flushed = database.flush_inactive_auction_bids(db_igns)
                     if flushed > 0:
@@ -2273,7 +2305,7 @@ class GuildAuction(commands.Cog):
         # B10-F04: Only acknowledge batch_synced_snapshots if ws.batch_update succeeds!
         if cell_batch_updates:
             try:
-                ws.batch_update(cell_batch_updates, value_input_option="USER_ENTERED")
+                pace_sheets_api_call(ws.batch_update, cell_batch_updates, value_input_option="USER_ENTERED")
                 verified_synced_snapshots.extend(batch_synced_snapshots)
                 logger.info(f"Batch updated {len(cell_batch_updates)} cell(s) in Google Sheet '{tab_name}'.")
             except Exception as batch_err:
@@ -2288,7 +2320,7 @@ class GuildAuction(commands.Cog):
                 ledger_rows_count = len([r for r in all_values if len(r) > 0 and r[0].strip()])
                 next_row = max(max_existing_row, ledger_rows_count) + 1
                 target_range = f"A{next_row}:H{next_row + len(rows_to_append) - 1}"
-                ws.update(values=rows_to_append, range_name=target_range, value_input_option="RAW")
+                pace_sheets_api_call(ws.update, values=rows_to_append, range_name=target_range, value_input_option="RAW")
                 verified_synced_snapshots.extend(append_synced_snapshots)
                 logger.info(f"Appended {len(rows_to_append)} auction rows to Google Sheet '{tab_name}' at {target_range}.")
             except Exception as append_err:

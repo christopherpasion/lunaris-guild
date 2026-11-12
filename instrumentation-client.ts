@@ -48,13 +48,43 @@ export function scrubSensitiveObject(obj: any, seen = new WeakSet(), depth = 0):
   return cleaned;
 }
 
+const EXTENSION_URL_PATTERNS = [
+  /^chrome-extension:\/\//i,
+  /^moz-extension:\/\//i,
+  /^safari-(?:web-)?extension:\/\//i,
+  /\/scripts\/inpage\.js/i,
+];
+
+function isThirdPartyExtensionEvent(event: Sentry.ErrorEvent): boolean {
+  const values = event.exception?.values;
+  if (!Array.isArray(values) || values.length === 0) {
+    return false;
+  }
+  const frames = values.flatMap((v) => v.stacktrace?.frames ?? []);
+  if (frames.length === 0) {
+    return false;
+  }
+  return frames.every((frame) => {
+    const filename = frame.filename || frame.abs_path || "";
+    return EXTENSION_URL_PATTERNS.some((pattern) => pattern.test(filename));
+  });
+}
+
 Sentry.init({
   dsn:
     process.env.NEXT_PUBLIC_SENTRY_DSN ||
     "https://c67e6c2406204f65e422923ed4aa709e@o4512384463601664.ingest.us.sentry.io/4512384488374272",
   environment: process.env.NEXT_PUBLIC_VERCEL_ENV || process.env.NODE_ENV || "development",
   tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.2,
+  ignoreErrors: [
+    /Failed to connect to MetaMask/i,
+    /MetaMask extension not found/i,
+  ],
+  denyUrls: EXTENSION_URL_PATTERNS,
   beforeSend(event) {
+    if (isThirdPartyExtensionEvent(event)) {
+      return null;
+    }
     if (event.user) {
       delete event.user.ip_address;
     }
