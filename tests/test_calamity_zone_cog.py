@@ -214,3 +214,52 @@ def test_cz_reset_queue_command_runner_access():
             assert "12" in int_runner.edit_original_response.call_args.kwargs["content"]
 
     asyncio.run(_run())
+
+
+def test_cz_weekly_reset_cutoff_monday_6am_utc8():
+    """Weekly CZ cutoff resolves to Monday 06:00:00 UTC+8 (Sunday 22:00:00 UTC)."""
+    from datetime import datetime, timezone
+    from services.supabase_service import get_cz_weekly_reset_cutoff_utc
+
+    # Saturday 2026-11-14 02:40 UTC+8 (Friday 2026-11-13 18:40 UTC) -> Monday 2026-11-09 06:00 UTC+8 (Nov 8 22:00 UTC)
+    sat = datetime(2026, 11, 13, 18, 40, tzinfo=timezone.utc)
+    assert get_cz_weekly_reset_cutoff_utc(sat) == datetime(2026, 11, 8, 22, 0, tzinfo=timezone.utc)
+
+    # Monday 2026-11-16 05:59 UTC+8 (Sunday 2026-11-15 21:59 UTC) -> still previous Monday Nov 9 06:00 UTC+8
+    mon_before = datetime(2026, 11, 15, 21, 59, tzinfo=timezone.utc)
+    assert get_cz_weekly_reset_cutoff_utc(mon_before) == datetime(2026, 11, 8, 22, 0, tzinfo=timezone.utc)
+
+    # Monday 2026-11-16 06:01 UTC+8 (Sunday 2026-11-15 22:01 UTC) -> new week Monday Nov 16 06:00 UTC+8
+    mon_after = datetime(2026, 11, 15, 22, 1, tzinfo=timezone.utc)
+    assert get_cz_weekly_reset_cutoff_utc(mon_after) == datetime(2026, 11, 15, 22, 0, tzinfo=timezone.utc)
+
+
+def test_weekly_cz_reset_loop_skips_non_monday():
+    """Automated CZ reset loop only executes on Monday in UTC+8."""
+    import asyncio
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock, patch
+    import cogs.calamity_zone as cz_module
+
+    async def _run():
+        bot = MagicMock()
+        bot.is_ready.return_value = True
+        cog = cz_module.CalamityZoneCog(bot)
+
+        # Saturday UTC+8 (2026-11-14 06:00 UTC+8 == 2026-11-13 22:00 UTC) -> should NOT reset
+        sat_utc = datetime(2026, 11, 13, 22, 0, tzinfo=timezone.utc)
+        with patch("cogs.calamity_zone.datetime") as mock_dt, \
+             patch("services.supabase_service.reset_stale_calamity_zone_queue") as mock_reset:
+            mock_dt.now.side_effect = lambda tz=None: sat_utc.astimezone(tz) if tz else sat_utc
+            await cog.daily_cz_queue_reset_loop.coro(cog)
+            mock_reset.assert_not_called()
+
+        # Monday UTC+8 (2026-11-16 06:00 UTC+8 == 2026-11-15 22:00 UTC) -> SHOULD reset
+        mon_utc = datetime(2026, 11, 15, 22, 0, tzinfo=timezone.utc)
+        with patch("cogs.calamity_zone.datetime") as mock_dt, \
+             patch("services.supabase_service.reset_stale_calamity_zone_queue", return_value=0) as mock_reset:
+            mock_dt.now.side_effect = lambda tz=None: mon_utc.astimezone(tz) if tz else mon_utc
+            await cog.daily_cz_queue_reset_loop.coro(cog)
+            mock_reset.assert_called_once()
+
+    asyncio.run(_run())

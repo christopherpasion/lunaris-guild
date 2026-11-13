@@ -21,6 +21,7 @@ from services.supabase_service import (
     cancel_auction_requests_in_supabase,
     cancel_single_auction_item_in_supabase,
     fetch_pending_web_auction_requests,
+    get_active_member_by_discord_id,
 )
 
 logger = logging.getLogger("GuildAuction")
@@ -1532,15 +1533,33 @@ class GuildAuction(commands.Cog):
         self._debounce_sticky_task = self._schedule_task(_debounced())
 
     def _resolve_member_identity(self, member: discord.Member) -> tuple[Optional[str], str]:
-        """Resolves registered IGN for a Discord member."""
+        """Resolves registered IGN for a Discord member from local SQLite."""
         m_data = database.get_member_by_user_id(member.id)
         if not m_data or not m_data.get("ign") or m_data.get("user_id") == 0:
             return None, ""
         return m_data["ign"].strip(), ""
 
+    async def _resolve_member_identity_async(self, member: discord.Member) -> tuple[Optional[str], str]:
+        """Resolves registered IGN from SQLite, falling back off-loop to Supabase and caching locally."""
+        ign, team = self._resolve_member_identity(member)
+        if ign:
+            return ign, team
+        try:
+            sb_mem = await asyncio.to_thread(get_active_member_by_discord_id, str(member.id))
+            sb_ign = str((sb_mem or {}).get("ign") or "").strip()
+            if sb_ign:
+                try:
+                    database.set_setting(f"user_ign_map_{member.id}", sb_ign)
+                except Exception as cache_err:
+                    logger.debug(f"Could not write-through cache IGN for {member.id}: {cache_err}")
+                return sb_ign, ""
+        except Exception as sb_err:
+            logger.debug(f"Supabase fallback IGN lookup failed for {member.id}: {sb_err}")
+        return None, ""
+
     async def _process_auction_message(self, message: discord.Message, is_catchup: bool = False):
         """Processes a new auction request message."""
-        ign, team = self._resolve_member_identity(message.author)
+        ign, team = await self._resolve_member_identity_async(message.author)
         
         # 1. Check if member is registered in the guild roster
         if not ign:

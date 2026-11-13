@@ -178,7 +178,7 @@ export function RosterSlotCell({
               >
                 <span className="truncate">{resolvedBuild}</span>
               </span>
-              <div className="max-w-[52px] opacity-100 ml-1 sm:max-w-0 sm:opacity-0 sm:overflow-hidden sm:group-hover/slot:max-w-[58px] sm:group-hover/slot:opacity-100 sm:group-hover/slot:ml-1.5 flex items-center gap-0.5 transition-all duration-150 shrink-0 [&_button]:h-6 [&_button]:w-6 sm:[&_button]:h-7 sm:[&_button]:w-7">
+              <div className="max-w-[76px] opacity-100 ml-1 sm:max-w-0 sm:opacity-0 sm:overflow-hidden sm:group-hover/slot:max-w-[58px] sm:group-hover/slot:opacity-100 sm:group-hover/slot:ml-1.5 flex items-center gap-0.5 transition-all duration-150 shrink-0 [&_button]:h-9 [&_button]:w-9 sm:[&_button]:h-7 sm:[&_button]:w-7">
                 <IconButton label={isSlotLocked ? "Unlock slot" : "Lock slot"} onClick={onToggleLock}>
                   {isSlotLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                 </IconButton>

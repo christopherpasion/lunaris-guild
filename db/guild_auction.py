@@ -962,36 +962,75 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
                 if uid not in user_active_ign_cache:
                     resolved_active_ign: Optional[str] = None
 
-                    # 2a. Check current member_profiles row first
-                    cursor.execute(
-                        "SELECT ign FROM member_profiles WHERE user_id = ? LIMIT 1",
-                        (uid,),
-                    )
-                    prof = cursor.fetchone()
+                    # 2a. Check current member_profiles row first (including previous_ign while Sheet DB catches up)
+                    prof_prev_ign: Optional[str] = None
+                    try:
+                        cursor.execute(
+                            "SELECT ign, previous_ign FROM member_profiles WHERE user_id = ? LIMIT 1",
+                            (uid,),
+                        )
+                        prof = cursor.fetchone()
+                    except Exception:
+                        cursor.execute(
+                            "SELECT ign FROM member_profiles WHERE user_id = ? LIMIT 1",
+                            (uid,),
+                        )
+                        prof = cursor.fetchone()
                     if prof and prof["ign"]:
                         prof_clean = clean_pilot_name(prof["ign"]).lower().strip()
                         if prof_clean and prof_clean in clean_active:
                             resolved_active_ign = prof["ign"]
+                        else:
+                            try:
+                                prof_prev_ign = prof["previous_ign"]
+                            except (KeyError, IndexError):
+                                prof_prev_ign = None
+                            if prof_prev_ign:
+                                prev_clean = clean_pilot_name(prof_prev_ign).lower().strip()
+                                if prev_clean and prev_clean in clean_active:
+                                    resolved_active_ign = prof["ign"]
 
                     # 2b. Check applications ordered by approved status & newest first
                     if not resolved_active_ign:
-                        cursor.execute(
-                            """
-                            SELECT ign FROM applications
-                            WHERE user_id = ? AND ign IS NOT NULL AND TRIM(ign) != ''
-                            ORDER BY CASE WHEN LOWER(status) = 'approved' THEN 0 ELSE 1 END,
-                                     COALESCE(NULLIF(approved_at, ''), NULLIF(updated_at, ''), created_at, '') DESC,
-                                     id DESC
-                            """,
-                            (uid,),
-                        )
-                        app_rows = cursor.fetchall()
+                        try:
+                            cursor.execute(
+                                """
+                                SELECT ign, previous_ign FROM applications
+                                WHERE user_id = ? AND ign IS NOT NULL AND TRIM(ign) != ''
+                                ORDER BY CASE WHEN LOWER(status) = 'approved' THEN 0 ELSE 1 END,
+                                         COALESCE(NULLIF(approved_at, ''), NULLIF(updated_at, ''), created_at, '') DESC,
+                                         id DESC
+                                """,
+                                (uid,),
+                            )
+                            app_rows = cursor.fetchall()
+                        except Exception:
+                            cursor.execute(
+                                """
+                                SELECT ign FROM applications
+                                WHERE user_id = ? AND ign IS NOT NULL AND TRIM(ign) != ''
+                                ORDER BY CASE WHEN LOWER(status) = 'approved' THEN 0 ELSE 1 END,
+                                         COALESCE(NULLIF(approved_at, ''), NULLIF(updated_at, ''), created_at, '') DESC,
+                                         id DESC
+                                """,
+                                (uid,),
+                            )
+                            app_rows = cursor.fetchall()
                         for app_row in app_rows:
                             candidate_ign = app_row["ign"] or ""
                             candidate_clean = clean_pilot_name(candidate_ign).lower().strip()
                             if candidate_clean and candidate_clean in clean_active:
                                 resolved_active_ign = candidate_ign
                                 break
+                            try:
+                                app_prev = app_row["previous_ign"] or ""
+                            except (KeyError, IndexError):
+                                app_prev = ""
+                            if app_prev:
+                                app_prev_clean = clean_pilot_name(app_prev).lower().strip()
+                                if app_prev_clean and app_prev_clean in clean_active:
+                                    resolved_active_ign = candidate_ign
+                                    break
 
                     # 2c. Check authoritative SQL members if available (handles renames made outside bot)
                     if not resolved_active_ign:

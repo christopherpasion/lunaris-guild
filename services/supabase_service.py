@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import psycopg2
 from psycopg2 import pool
 from psycopg2.extras import Json
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Union
 
 logger = logging.getLogger("SupabaseService")
 
@@ -776,10 +776,17 @@ def update_member_class_in_supabase(ign: str, new_class: str) -> bool:
                 pass
 
 
-def update_member_ign_in_supabase(old_ign: str, new_ign: str, discord_id: Optional[str] = None) -> bool:
+def update_member_ign_in_supabase(
+    old_ign: str,
+    new_ign: str,
+    discord_id: Optional[str] = None,
+    *,
+    raise_on_error: bool = False,
+) -> bool:
     """
     Atomically updates member in-game name (IGN) in Supabase PostgreSQL:
     1. Appends old_ign to previous_igns array on public.members (avoiding duplicate history entries) and sets new ign.
+       Falls back to matching by discord_id (within guild_id) if old_ign does not match public.members.ign.
     2. Synchronizes public.web_accounts (ign and previous_igns) in the same transaction.
     If any step fails, both tables roll back cleanly.
     """
@@ -789,13 +796,14 @@ def update_member_ign_in_supabase(old_ign: str, new_ign: str, discord_id: Option
     new_clean = new_ign.strip()
     if not old_clean or not new_clean or old_clean.lower() == new_clean.lower():
         return False
+    discord_clean = str(discord_id).strip() if discord_id is not None and str(discord_id).strip() else ""
     conn = None
     try:
         conn = get_pg_connection()
         with _db_transaction(conn) as cur:
             guild_uuid = get_guild_id(cur)
 
-            # 1. Update public.members (scoped to guild_id)
+            # 1. Update public.members (scoped to guild_id), preferring old_ign then falling back to discord_id
             cur.execute("""
                 UPDATE public.members
                 SET previous_igns = CASE
@@ -807,11 +815,31 @@ def update_member_ign_in_supabase(old_ign: str, new_ign: str, discord_id: Option
                 WHERE guild_id = %s AND lower(ign) = lower(%s);
             """, (old_clean, old_clean, new_clean, guild_uuid, old_clean))
             members_updated = cur.rowcount
+
+            if members_updated <= 0 and discord_clean:
+                cur.execute("""
+                    UPDATE public.members
+                    SET previous_igns = CASE
+                            WHEN COALESCE(NULLIF(trim(ign), ''), %s) = ANY(COALESCE(previous_igns, '{}'))
+                                OR lower(COALESCE(ign, '')) = lower(%s)
+                                THEN COALESCE(previous_igns, '{}')
+                            ELSE array_append(COALESCE(previous_igns, '{}'), COALESCE(NULLIF(trim(ign), ''), %s))
+                        END,
+                        ign = %s,
+                        updated_at = now()
+                    WHERE guild_id = %s AND discord_id = %s;
+                """, (old_clean, new_clean, old_clean, new_clean, guild_uuid, discord_clean))
+                members_updated = cur.rowcount
+
             if members_updated <= 0:
+                msg = f"Supabase IGN update matched 0 public.members rows for '{old_clean}' -> '{new_clean}' (discord_id={discord_clean or 'N/A'})"
+                logger.warning(msg)
+                if raise_on_error:
+                    raise RuntimeError(msg)
                 return False
 
             # 2. Update public.web_accounts (by old_ign or discord_id) in the same transaction
-            if discord_id:
+            if discord_clean:
                 cur.execute("""
                     UPDATE public.web_accounts
                     SET previous_igns = CASE
@@ -821,7 +849,7 @@ def update_member_ign_in_supabase(old_ign: str, new_ign: str, discord_id: Option
                         ign = %s,
                         updated_at = now()
                     WHERE lower(ign) = lower(%s) OR discord_id = %s;
-                """, (old_clean, old_clean, new_clean, old_clean, str(discord_id).strip()))
+                """, (old_clean, old_clean, new_clean, old_clean, discord_clean))
             else:
                 cur.execute("""
                     UPDATE public.web_accounts
@@ -838,7 +866,58 @@ def update_member_ign_in_supabase(old_ign: str, new_ign: str, discord_id: Option
         return True
     except Exception as e:
         logger.warning(f"Supabase IGN update error from '{old_ign}' to '{new_ign}': {e}")
+        if raise_on_error:
+            raise
         return False
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def sync_web_accounts_ign_drift(guild_id: Optional[str] = None) -> int:
+    """
+    Heals any public.web_accounts rows whose ign drifted from their linked active
+    public.members record (matching by immutable discord_id).
+    Returns the number of web_accounts rows updated.
+    """
+    conn = None
+    try:
+        conn = get_pg_connection()
+        with _db_transaction(conn) as cur:
+            target_guild_id = guild_id or get_guild_id(cur)
+            cur.execute(
+                """
+                UPDATE public.web_accounts wa
+                SET ign = m.ign,
+                    previous_igns = CASE
+                        WHEN wa.ign IS NOT NULL
+                             AND btrim(wa.ign) != ''
+                             AND lower(btrim(wa.ign)) != lower(btrim(m.ign))
+                             AND NOT (btrim(wa.ign) = ANY(COALESCE(wa.previous_igns, '{}')))
+                        THEN array_append(COALESCE(wa.previous_igns, '{}'), btrim(wa.ign))
+                        ELSE COALESCE(wa.previous_igns, '{}')
+                    END,
+                    updated_at = now()
+                FROM public.members m
+                WHERE m.guild_id = %s
+                  AND m.status = 'Active'
+                  AND m.discord_id IS NOT NULL
+                  AND btrim(m.discord_id) != ''
+                  AND wa.discord_id = m.discord_id
+                  AND lower(COALESCE(wa.ign, '')) != lower(m.ign);
+                """,
+                (target_guild_id,),
+            )
+            healed = int(cur.rowcount or 0)
+        if healed > 0:
+            logger.info(f"Healed {healed} drifted public.web_accounts IGN row(s) from public.members.")
+        return healed
+    except Exception as e:
+        logger.warning(f"Error healing public.web_accounts IGN drift: {e}")
+        return 0
     finally:
         if conn:
             try:
@@ -3664,21 +3743,32 @@ def mark_cz_web_event_notified(queue_id: str, notified_status: str) -> bool:
                 pass
 
 
+def get_cz_weekly_reset_cutoff_utc(now_utc: Optional[datetime] = None) -> datetime:
+    """
+    Returns the most recent Monday 06:00:00 UTC+8 (Manila) boundary in UTC.
+    """
+    manila_tz = timezone(timedelta(hours=8))
+    ref_utc = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    now_manila = ref_utc.astimezone(manila_tz)
+    monday_6am = (now_manila - timedelta(days=now_manila.weekday())).replace(
+        hour=6, minute=0, second=0, microsecond=0
+    )
+    if now_manila < monday_6am:
+        monday_6am -= timedelta(days=7)
+    return monday_6am.astimezone(timezone.utc)
+
+
 def reset_stale_calamity_zone_queue(
     cutoff_dt: Optional[datetime] = None,
     difficulty: Optional[str] = None,
 ) -> int:
     """
     Cancels active Calamity Zone queue entries ('Queued', 'In Run') created prior to cutoff_dt.
-    If cutoff_dt is None, defaults to the start of the current day in UTC+8 (00:00:00 UTC+8 / Manila).
+    If cutoff_dt is None, defaults to the most recent Monday 06:00:00 UTC+8 (Manila).
     Returns the count of entries cancelled.
     """
     if cutoff_dt is None:
-        now_utc = datetime.now(timezone.utc)
-        manila_tz = timezone(timedelta(hours=8))
-        now_manila = now_utc.astimezone(manila_tz)
-        start_of_day_manila = now_manila.replace(hour=0, minute=0, second=0, microsecond=0)
-        cutoff_dt = start_of_day_manila.astimezone(timezone.utc)
+        cutoff_dt = get_cz_weekly_reset_cutoff_utc()
 
     conn = None
     try:
@@ -3690,8 +3780,8 @@ def reset_stale_calamity_zone_queue(
                     bot_notified_status = 'Cancelled',
                     updated_at = now(),
                     notes = CASE 
-                      WHEN notes IS NULL OR notes = '' THEN '[CZ Daily Reset: Prior day queue expired]'
-                      ELSE notes || ' [CZ Daily Reset: Prior day queue expired]'
+                      WHEN notes IS NULL OR notes = '' THEN '[CZ Weekly Reset: Prior week queue expired]'
+                      ELSE notes || ' [CZ Weekly Reset: Prior week queue expired]'
                     END
                 WHERE status IN ('Queued', 'In Run')
                   AND created_at < %s
@@ -3707,6 +3797,187 @@ def reset_stale_calamity_zone_queue(
     except Exception as e:
         logger.warning(f"Error resetting stale Calamity Zone queue: {e}")
         return 0
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+# =============================================================================
+# Member Pilots SSOT (public.member_pilots)
+# =============================================================================
+
+def upsert_member_pilot_in_supabase(
+    pilot_discord_id: Union[int, str],
+    pilot_discord_name: str,
+    member_discord_id: Union[int, str],
+    *,
+    created_by: Optional[str] = None,
+    notes: Optional[str] = None,
+) -> bool:
+    """
+    Links a pilot Discord user to a guild member (anchored by public.members.id)
+    in Supabase public.member_pilots. Supports many-to-many links.
+    """
+    pilot_did = str(pilot_discord_id or "").strip()
+    member_did = str(member_discord_id or "").strip()
+    pilot_name = str(pilot_discord_name or "").strip() or pilot_did
+    if not pilot_did or not member_did:
+        return False
+
+    conn = None
+    try:
+        conn = get_pg_connection()
+        with _db_transaction(conn) as cur:
+            guild_uuid = get_guild_id(cur)
+            cur.execute(
+                """
+                SELECT id
+                FROM public.members
+                WHERE guild_id = %s AND discord_id = %s
+                ORDER BY (LOWER(COALESCE(status, '')) = 'active') DESC, updated_at DESC
+                LIMIT 1;
+                """,
+                (guild_uuid, member_did),
+            )
+            row = cur.fetchone()
+            if not row:
+                logger.warning(
+                    f"upsert_member_pilot_in_supabase: no public.members row for discord_id={member_did}"
+                )
+                return False
+
+            member_uuid = row[0]
+            cur.execute(
+                """
+                INSERT INTO public.member_pilots (
+                    guild_id, member_id, pilot_discord_id, pilot_discord_name,
+                    is_active, notes, created_by, updated_at
+                )
+                VALUES (%s, %s, %s, %s, true, %s, %s, now())
+                ON CONFLICT (guild_id, pilot_discord_id, member_id)
+                DO UPDATE SET
+                    pilot_discord_name = EXCLUDED.pilot_discord_name,
+                    is_active = true,
+                    notes = COALESCE(EXCLUDED.notes, public.member_pilots.notes),
+                    updated_at = now();
+                """,
+                (guild_uuid, member_uuid, pilot_did, pilot_name, notes, created_by),
+            )
+            return True
+    except Exception as e:
+        logger.warning(f"Error upserting member_pilot in Supabase: {e}")
+        return False
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def remove_member_pilot_in_supabase(
+    pilot_discord_id: Union[int, str],
+    member_discord_id: Optional[Union[int, str]] = None,
+) -> bool:
+    """
+    Deactivates a pilot-to-member link (or all links for pilot_discord_id if
+    member_discord_id is omitted) in Supabase public.member_pilots.
+    """
+    pilot_did = str(pilot_discord_id or "").strip()
+    member_did = str(member_discord_id or "").strip() if member_discord_id is not None else ""
+    if not pilot_did:
+        return False
+
+    conn = None
+    try:
+        conn = get_pg_connection()
+        with _db_transaction(conn) as cur:
+            guild_uuid = get_guild_id(cur)
+            if member_did:
+                cur.execute(
+                    """
+                    UPDATE public.member_pilots mp
+                    SET is_active = false, updated_at = now()
+                    FROM public.members m
+                    WHERE mp.member_id = m.id
+                      AND mp.guild_id = %s
+                      AND mp.pilot_discord_id = %s
+                      AND m.discord_id = %s
+                      AND mp.is_active = true;
+                    """,
+                    (guild_uuid, pilot_did, member_did),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE public.member_pilots
+                    SET is_active = false, updated_at = now()
+                    WHERE guild_id = %s
+                      AND pilot_discord_id = %s
+                      AND is_active = true;
+                    """,
+                    (guild_uuid, pilot_did),
+                )
+            return cur.rowcount > 0
+    except Exception as e:
+        logger.warning(f"Error removing member_pilot in Supabase: {e}")
+        return False
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def get_active_member_pilots_from_supabase() -> Optional[List[Dict[str, Any]]]:
+    """
+    Returns active pilot mappings from Supabase public.member_pilots joined
+    with public.members, or None if Supabase is unavailable (allowing SQLite fallback).
+    """
+    conn = None
+    try:
+        conn = get_pg_connection()
+        with conn.cursor() as cur:
+            guild_uuid = get_guild_id(cur)
+            cur.execute(
+                """
+                SELECT
+                    mp.pilot_discord_id,
+                    COALESCE(mp.pilot_discord_name, mp.pilot_discord_id) AS pilot_name,
+                    m.discord_id AS member_discord_id,
+                    m.ign AS member_name,
+                    mp.member_id::text
+                FROM public.member_pilots mp
+                JOIN public.members m ON m.id = mp.member_id
+                WHERE mp.guild_id = %s
+                  AND mp.is_active = true
+                  AND m.discord_id IS NOT NULL
+                  AND TRIM(m.discord_id) <> ''
+                ORDER BY m.ign ASC, mp.pilot_discord_name ASC;
+                """,
+                (guild_uuid,),
+            )
+            results: List[Dict[str, Any]] = []
+            for p_did, p_name, m_did, m_name, m_uuid in cur.fetchall():
+                if not str(p_did).isdigit() or not str(m_did).isdigit():
+                    continue
+                results.append(
+                    {
+                        "pilot_user_id": int(p_did),
+                        "pilot_name": str(p_name or p_did),
+                        "member_user_id": int(m_did),
+                        "member_name": str(m_name or m_did),
+                        "member_id": m_uuid,
+                    }
+                )
+            return results
+    except Exception as e:
+        logger.warning(f"Error fetching member_pilots from Supabase: {e}")
+        return None
     finally:
         if conn:
             try:

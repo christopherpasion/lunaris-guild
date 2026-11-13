@@ -6,7 +6,7 @@ Operates in channel 1567819500416536678 and synchronizes bidirectionally with /c
 
 import asyncio
 import logging
-from datetime import time as dt_time, timezone as dt_timezone
+from datetime import datetime, time as dt_time, timedelta, timezone as dt_timezone
 from typing import Any, Dict, List, Optional
 
 import discord
@@ -20,8 +20,8 @@ from services.discord_utils import resolve_interaction_ign, ResilientView, Resil
 
 logger = logging.getLogger("CalamityZoneCog")
 
-# 16:00 UTC == 00:00 UTC+8 (Midnight Manila / Guild Daily Reset)
-MIDNIGHT_MANILA_TIME = dt_time(hour=16, minute=0, tzinfo=dt_timezone.utc)
+# 22:00 UTC Sunday == 06:00 UTC+8 Monday (Weekly Calamity Zone Reset)
+CZ_WEEKLY_RESET_TIME_UTC = dt_time(hour=22, minute=0, tzinfo=dt_timezone.utc)
 
 CANONICAL_BOSSES = ("Amon Ra", "Pharaoh", "Bloody Knight", "Dark Lord", "Anubis")
 
@@ -973,24 +973,27 @@ class CalamityZoneCog(commands.Cog):
             logger.debug(f"CZ web sync loop error: {e}")
 
 
-    @tasks.loop(time=MIDNIGHT_MANILA_TIME)
+    @tasks.loop(time=CZ_WEEKLY_RESET_TIME_UTC)
     async def daily_cz_queue_reset_loop(self):
-        """Daily midnight UTC+8 automatic reset of stale CZ queue entries."""
+        """Weekly Monday 06:00 AM UTC+8 automatic reset of prior-week CZ queue entries."""
         if not self.bot.is_ready():
+            return
+        now_manila = datetime.now(dt_timezone(timedelta(hours=8)))
+        if now_manila.weekday() != 0:
             return
         try:
             cancelled_count = await asyncio.to_thread(supabase_service.reset_stale_calamity_zone_queue)
             if cancelled_count > 0:
-                logger.info(f"Daily CZ queue reset: automatically expired {cancelled_count} stale queue entries.")
+                logger.info(f"Weekly CZ queue reset (Mon 06:00 UTC+8): automatically expired {cancelled_count} prior-week queue entries.")
                 channel = await self.resolve_cz_channel()
                 if channel:
                     await self.refresh_sticky(channel, force_repost=False)
         except Exception as e:
-            logger.error(f"Error in daily CZ queue reset loop: {e}")
+            logger.error(f"Error in weekly CZ queue reset loop: {e}")
 
     @app_commands.command(
         name="cz_reset_queue",
-        description="Admin/Runner: Reset and expire stale Calamity Zone queue entries older than today (UTC+8)."
+        description="Admin/Runner: Reset and expire stale Calamity Zone queue entries older than Monday 6AM (UTC+8)."
     )
     async def cz_reset_queue(self, interaction: discord.Interaction):
         if not is_cz_runner(interaction):
@@ -1009,11 +1012,11 @@ class CalamityZoneCog(commands.Cog):
 
             if cancelled_count > 0:
                 await interaction.edit_original_response(
-                    content=f"✅ **Calamity Zone Queue Reset**: Successfully expired **{cancelled_count}** stale queue entries from prior days. Today's entries remain active."
+                    content=f"✅ **Calamity Zone Queue Reset**: Successfully expired **{cancelled_count}** prior-week queue entries (older than Monday 6:00 AM UTC+8). Current week entries remain active."
                 )
             else:
                 await interaction.edit_original_response(
-                    content="ℹ️ **Calamity Zone Queue**: No stale entries found. All active entries were queued today."
+                    content="ℹ️ **Calamity Zone Queue**: No stale entries found. All active entries were queued in the current week (since Monday 6:00 AM UTC+8)."
                 )
         except Exception as e:
             logger.error(f"Error in /cz_reset_queue: {e}")

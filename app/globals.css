@@ -531,3 +531,14 @@ html[data-theme="cream"] .text-orange-300,
 html[data-theme="cream"] .text-orange-400 {
   color: #c2410c !important;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -60,6 +60,13 @@ def _dispatch_event_sync(event_type: str, payload: Dict[str, Any]) -> None:
         )
     elif event_type == "MEMBER_PROFILE_SYNC":
         supabase_service.sync_member_profile(**payload)
+    elif event_type == "MEMBER_IGN_SYNC":
+        supabase_service.update_member_ign_in_supabase(
+            old_ign=payload.get("old_ign", ""),
+            new_ign=payload.get("new_ign", ""),
+            discord_id=payload.get("discord_id"),
+            raise_on_error=True,
+        )
     else:
         raise ValueError(f"Unknown outbox event_type: {event_type}")
 

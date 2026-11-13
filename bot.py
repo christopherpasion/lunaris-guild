@@ -45,6 +45,16 @@ def _scrub_sentry_data(data):
 
 
 def _sentry_before_send(event, hint):
+    # Drop transient, handled discord.py Gateway reconnect handshakes
+    if isinstance(event, dict) and event.get("logger") == "discord.client":
+        log_msg = str((event.get("logentry") or {}).get("formatted") or event.get("message") or "")
+        exc_values = (event.get("exception") or {}).get("values") or []
+        is_ws_handshake = any(
+            isinstance(v, dict) and v.get("type") == "WSServerHandshakeError"
+            for v in exc_values
+        )
+        if is_ws_handshake and "Attempting a reconnect" in log_msg:
+            return None
     return _scrub_sentry_data(event)
 
 

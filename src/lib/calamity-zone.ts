@@ -225,17 +225,20 @@ export function canUserCompleteCalamityRun(
 }
 
 export function getStartOfCurrentWeekUtc8Iso(now: Date = new Date()): string {
-  // Compute Monday 00:00:00 in UTC+8 (Manila / Server Reset Time)
+  // Compute Monday 06:00:00 in UTC+8 (Manila / Weekly CZ Reset Time)
   const utc8OffsetMs = 8 * 60 * 60 * 1000;
   const utc8Date = new Date(now.getTime() + utc8OffsetMs);
   const dayOfWeek = utc8Date.getUTCDay(); // 0 = Sun, 1 = Mon, ... 6 = Sat
-  const daysSinceMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+  let daysSinceMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+  if (dayOfWeek === 1 && utc8Date.getUTCHours() < 6) {
+    daysSinceMonday = 7;
+  }
   const mondayUtc8 = new Date(
     Date.UTC(
       utc8Date.getUTCFullYear(),
       utc8Date.getUTCMonth(),
       utc8Date.getUTCDate() - daysSinceMonday,
-      0,
+      6,
       0,
       0,
       0

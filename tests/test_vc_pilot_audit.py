@@ -243,3 +243,74 @@ def test_find_pilot_for_member_nickname_bracket():
         db_mappings=[],
     )
     assert pilot == mock_pilot_vc
+
+
+def test_many_to_many_pilot_mappings_and_selective_remove(isolated_pilot_db):
+    """One pilot can link to multiple members, and selective remove unlinks only the target member."""
+    guild_id = 999888777
+    pilot_id = 111222333
+    member_a = 444555666
+    member_b = 444555667
+
+    database.add_pilot_mapping(guild_id, pilot_id, "[P] Incenity", member_a, "Rome")
+    database.add_pilot_mapping(guild_id, pilot_id, "[P] Incenity", member_b, "AltMember")
+
+    mappings = database.get_pilot_mappings(guild_id)
+    assert len(mappings) == 2
+    assert {m["member_user_id"] for m in mappings} == {member_a, member_b}
+
+    database.remove_pilot_mapping(guild_id, pilot_id, member_a)
+    remaining = database.get_pilot_mappings(guild_id)
+    assert len(remaining) == 1
+    assert remaining[0]["member_user_id"] == member_b
+
+
+def test_get_pilot_mappings_ssot_refreshes_cache_and_falls_back(isolated_pilot_db, monkeypatch):
+    """_get_pilot_mappings_ssot syncs Supabase rows to SQLite cache and falls back when Supabase is unavailable."""
+    from cogs import vc_audit
+
+    guild_id = 999888777
+    remote_rows = [
+        {
+            "pilot_user_id": 775714116413030411,
+            "pilot_name": "[P] Senku",
+            "member_user_id": 123456789012345678,
+            "member_name": "TargetIGN",
+            "member_id": "uuid-1",
+        }
+    ]
+    monkeypatch.setattr(vc_audit.supabase_service, "get_active_member_pilots_from_supabase", lambda: remote_rows)
+
+    res = vc_audit._get_pilot_mappings_ssot(guild_id)
+    assert len(res) == 1
+    assert res[0]["pilot_name"] == "[P] Senku"
+
+    # Cached in SQLite
+    cached = database.get_pilot_mappings(guild_id)
+    assert len(cached) == 1
+    assert cached[0]["member_name"] == "TargetIGN"
+
+    # Fallback to SQLite when Supabase returns None
+    monkeypatch.setattr(vc_audit.supabase_service, "get_active_member_pilots_from_supabase", lambda: None)
+    fallback = vc_audit._get_pilot_mappings_ssot(guild_id)
+    assert len(fallback) == 1
+    assert fallback[0]["pilot_user_id"] == 775714116413030411
+
+
+def test_sentry_before_send_drops_transient_discord_ws_reconnect():
+    """bot._sentry_before_send drops handled discord.client WSServerHandshakeError reconnect noise."""
+    import bot
+
+    ws_event = {
+        "logger": "discord.client",
+        "logentry": {"formatted": "Attempting a reconnect in 1.92s"},
+        "exception": {"values": [{"type": "WSServerHandshakeError", "value": "Invalid response status"}]},
+    }
+    assert bot._sentry_before_send(ws_event, {}) is None
+
+    real_event = {
+        "logger": "bot",
+        "logentry": {"formatted": "Unhandled database error"},
+        "exception": {"values": [{"type": "RuntimeError", "value": "boom"}]},
+    }
+    assert bot._sentry_before_send(real_event, {}) == real_event

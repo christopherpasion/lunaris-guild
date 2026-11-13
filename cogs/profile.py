@@ -2248,10 +2248,37 @@ class MemberRenameModal(discord.ui.Modal, title="✏️ Change In-Game Name (IGN
         # 1. Update SQLite database atomically
         database.sync_member_name_change(user.id, new_ign, authoritative_ign)
 
-        # 1.5 Update Supabase PostgreSQL in background
-        asyncio.create_task(
-            asyncio.to_thread(supabase_service.update_member_ign_in_supabase, authoritative_ign, new_ign, str(user.id))
-        )
+        # 1.5 Update Supabase PostgreSQL synchronously/awaited with Outbox fallback
+        sb_ign_ok = False
+        try:
+            sb_ign_ok = bool(
+                await asyncio.to_thread(
+                    supabase_service.update_member_ign_in_supabase,
+                    authoritative_ign,
+                    new_ign,
+                    str(user.id),
+                )
+            )
+        except Exception as sb_err:
+            logger.warning(f"Direct Supabase IGN update failed for {user.id} ({authoritative_ign} -> {new_ign}): {sb_err}")
+
+        if not sb_ign_ok:
+            logger.warning(
+                f"Supabase IGN update did not confirm update for {user.id} ({authoritative_ign} -> {new_ign}); "
+                "enqueuing MEMBER_IGN_SYNC to outbox."
+            )
+            try:
+                from db.outbox import enqueue_outbox_event
+                enqueue_outbox_event(
+                    "MEMBER_IGN_SYNC",
+                    {
+                        "old_ign": authoritative_ign,
+                        "new_ign": new_ign,
+                        "discord_id": str(user.id),
+                    },
+                )
+            except Exception as ob_err:
+                logger.error(f"Failed to enqueue MEMBER_IGN_SYNC outbox event for {user.id}: {ob_err}")
 
         # 2. Update Discord Nickname safely (handling role hierarchy and permissions)
         nick_updated = False

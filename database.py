@@ -133,6 +133,7 @@ from db import (
     init_vc_pilot_tables,
     add_pilot_mapping,
     remove_pilot_mapping,
+    replace_pilot_mappings_cache,
     get_pilot_mappings,
     register_attendance_signup_panel,
     get_attendance_signup_panel,

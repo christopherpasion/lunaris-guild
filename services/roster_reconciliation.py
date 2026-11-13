@@ -39,6 +39,42 @@ from services.sheets_queue import pace_sheets_api_call, lease_fencing_context
 
 logger = logging.getLogger("lunaris.reconciliation")
 
+
+def _hydrate_sqlite_ign_cache(active_sql_members: List[Dict[str, Any]]) -> int:
+    """
+    Hydrates local SQLite `user_ign_map_{discord_id}` entries from active Supabase
+    members so all cogs reading local SQLite recognize 100% of active guild members.
+    Skips synthetic `880000...` placeholder IDs and non-numeric IDs.
+    """
+    desired: Dict[str, str] = {}
+    for m in active_sql_members or []:
+        did = str(m.get("discord_id") or "").strip()
+        ign = str(m.get("ign") or "").strip()
+        if not did or not ign or not did.isdigit() or did.startswith("880000"):
+            continue
+        desired[f"user_ign_map_{did}"] = ign
+
+    if not desired:
+        return 0
+
+    import database
+
+    updated = 0
+    with database.transaction() as cur:
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='guild_settings'")
+        if not cur.fetchone():
+            return 0
+        cur.execute("SELECT key, value FROM guild_settings WHERE key LIKE 'user_ign_map_%'")
+        existing = {row[0]: (row[1] or "") for row in cur.fetchall() if row and row[0]}
+        to_upsert = [(k, v) for k, v in desired.items() if existing.get(k, "").strip() != v]
+        if to_upsert:
+            cur.executemany(
+                "INSERT INTO guild_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                to_upsert,
+            )
+            updated = len(to_upsert)
+    return updated
+
 _RECONCILIATION_LOCK = threading.Lock()
 _ASYNC_RECONCILIATION_LOCK = asyncio.Lock()
 
@@ -1194,6 +1230,20 @@ class RosterReconciler:
                 f"Outbox sync retained as 'pending': rem_archive={len(rem_archive)}, "
                 f"rem_waiting={len(rem_waiting)}, errors={len(execution_errors)}"
             )
+
+        if not dry_run:
+            try:
+                hydrated = _hydrate_sqlite_ign_cache(active_sql_members)
+                if hydrated > 0:
+                    logger.info(f"Hydrated {hydrated} active member IGN cache entry(ies) into local SQLite.")
+            except Exception as hyd_err:
+                logger.debug(f"SQLite IGN cache hydration notice: {hyd_err}")
+
+            try:
+                if hasattr(supabase_service, "sync_web_accounts_ign_drift"):
+                    supabase_service.sync_web_accounts_ign_drift(self.guild_id)
+            except Exception as web_drift_err:
+                logger.debug(f"Web accounts IGN drift sync notice: {web_drift_err}")
 
         # 9. Update Telemetry
         writes_enabled = getattr(config, "ENABLE_SHEETS_SYNC_WRITES", False)

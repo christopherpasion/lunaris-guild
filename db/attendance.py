@@ -483,7 +483,7 @@ def delete_loa_bot_message(message_id: str):
 # --- VC Pilot Attendance Mappings ---
 
 def init_vc_pilot_tables(force: bool = False):
-    """Initializes vc_pilot_mappings table once per database path."""
+    """Initializes vc_pilot_mappings cache table once per database path (supports many-to-many)."""
     db_path = get_sqlite_db_path()
     if not force and db_path in _VC_PILOT_INIT_PATHS:
         return
@@ -496,39 +496,105 @@ def init_vc_pilot_tables(force: bool = False):
         member_user_id INTEGER NOT NULL,
         member_name TEXT NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(guild_id, pilot_user_id)
+        UNIQUE(guild_id, pilot_user_id, member_user_id)
     );
     """
     execute_query(create_table_sql, commit=True)
+
+    # Migrate legacy 1:1 UNIQUE(guild_id, pilot_user_id) schema if present
+    ddl_row = execute_query(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='vc_pilot_mappings';",
+        fetch_one=True,
+    )
+    ddl_raw = ""
+    if ddl_row:
+        ddl_raw = ddl_row["sql"] if hasattr(ddl_row, "keys") else ddl_row[0]
+    ddl_sql = (ddl_raw or "").lower().replace(" ", "")
+    if "unique(guild_id,pilot_user_id)" in ddl_sql and "unique(guild_id,pilot_user_id,member_user_id)" not in ddl_sql:
+        execute_query(
+            """
+            CREATE TABLE IF NOT EXISTS vc_pilot_mappings_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                pilot_user_id INTEGER NOT NULL,
+                pilot_name TEXT NOT NULL,
+                member_user_id INTEGER NOT NULL,
+                member_name TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(guild_id, pilot_user_id, member_user_id)
+            );
+            """,
+            commit=True,
+        )
+        execute_query(
+            """
+            INSERT OR IGNORE INTO vc_pilot_mappings_new
+                (id, guild_id, pilot_user_id, pilot_name, member_user_id, member_name, created_at)
+            SELECT id, guild_id, pilot_user_id, pilot_name, member_user_id, member_name, created_at
+            FROM vc_pilot_mappings;
+            """,
+            commit=True,
+        )
+        execute_query("DROP TABLE vc_pilot_mappings;", commit=True)
+        execute_query("ALTER TABLE vc_pilot_mappings_new RENAME TO vc_pilot_mappings;", commit=True)
+
     execute_query("CREATE INDEX IF NOT EXISTS idx_vc_pilot_guild ON vc_pilot_mappings (guild_id);", commit=True)
     _VC_PILOT_INIT_PATHS.add(db_path)
 
 
 def add_pilot_mapping(guild_id: int, pilot_user_id: int, pilot_name: str, member_user_id: int, member_name: str) -> bool:
-    """Links a pilot Discord user to a member Discord user for VC attendance."""
+    """Links a pilot Discord user to a member Discord user in SQLite cache."""
     init_vc_pilot_tables()
     query = """
     INSERT INTO vc_pilot_mappings (guild_id, pilot_user_id, pilot_name, member_user_id, member_name)
     VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(guild_id, pilot_user_id) DO UPDATE SET
+    ON CONFLICT(guild_id, pilot_user_id, member_user_id) DO UPDATE SET
         pilot_name = excluded.pilot_name,
-        member_user_id = excluded.member_user_id,
         member_name = excluded.member_name;
     """
     execute_query(query, (guild_id, pilot_user_id, pilot_name, member_user_id, member_name), commit=True)
     return True
 
 
-def remove_pilot_mapping(guild_id: int, pilot_user_id: int) -> bool:
-    """Removes a pilot mapping for a guild."""
+def remove_pilot_mapping(guild_id: int, pilot_user_id: int, member_user_id: Optional[int] = None) -> bool:
+    """Removes a pilot mapping (or all mappings for pilot_user_id if member_user_id is None)."""
     init_vc_pilot_tables()
-    query = "DELETE FROM vc_pilot_mappings WHERE guild_id = ? AND pilot_user_id = ?;"
-    execute_query(query, (guild_id, pilot_user_id), commit=True)
+    if member_user_id is not None:
+        query = "DELETE FROM vc_pilot_mappings WHERE guild_id = ? AND pilot_user_id = ? AND member_user_id = ?;"
+        execute_query(query, (guild_id, pilot_user_id, member_user_id), commit=True)
+    else:
+        query = "DELETE FROM vc_pilot_mappings WHERE guild_id = ? AND pilot_user_id = ?;"
+        execute_query(query, (guild_id, pilot_user_id), commit=True)
+    return True
+
+
+def replace_pilot_mappings_cache(guild_id: int, mappings: List[Dict[str, Any]]) -> bool:
+    """Refreshes the local SQLite vc_pilot_mappings cache for a guild from Supabase SSOT."""
+    init_vc_pilot_tables()
+    execute_query("DELETE FROM vc_pilot_mappings WHERE guild_id = ?;", (guild_id,), commit=True)
+    for m in mappings:
+        execute_query(
+            """
+            INSERT INTO vc_pilot_mappings (guild_id, pilot_user_id, pilot_name, member_user_id, member_name)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id, pilot_user_id, member_user_id) DO UPDATE SET
+                pilot_name = excluded.pilot_name,
+                member_name = excluded.member_name;
+            """,
+            (
+                guild_id,
+                int(m["pilot_user_id"]),
+                str(m.get("pilot_name") or m["pilot_user_id"]),
+                int(m["member_user_id"]),
+                str(m.get("member_name") or m["member_user_id"]),
+            ),
+            commit=True,
+        )
     return True
 
 
 def get_pilot_mappings(guild_id: int) -> List[Dict]:
-    """Retrieves all pilot mappings for a guild."""
+    """Retrieves all pilot mappings for a guild from SQLite cache."""
     init_vc_pilot_tables()
     query = "SELECT * FROM vc_pilot_mappings WHERE guild_id = ? ORDER BY member_name ASC;"
     rows = execute_query(query, (guild_id,), fetch_all=True)

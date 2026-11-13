@@ -22,6 +22,7 @@ import {
   X
 } from "lucide-react";
 import { GuildImportModal } from "./GuildImportModal";
+import { PilotRegistryModal } from "./PilotRegistryModal";
 import type { AuthUser } from "@/src/lib/auth";
 import type {
   ClassBenchmark,
@@ -984,6 +985,7 @@ export function MembersView({
   const [hideInactive, setHideInactive] = useState(true);
   const [isAddMemberModalOpen, setIsAddMemberModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isPilotModalOpen, setIsPilotModalOpen] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [memberEditDrafts, setMemberEditDrafts] = useState<Record<string, Partial<Member>>>({});
   const [isSavingMemberId, setIsSavingMemberId] = useState<string | null>(null);
@@ -1757,6 +1759,16 @@ export function MembersView({
                 </span>
               )}
             </button>
+            {(authUser?.role === "admin" || authUser?.role === "superadmin") && (
+              <button
+                type="button"
+                onClick={() => setIsPilotModalOpen(true)}
+                className="h-9 sm:h-10 w-full sm:w-auto px-3 border border-amber-500/50 bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition rounded"
+                title="View and manage [P] pilot Discord links"
+              >
+                <span className="truncate">[P] Pilots</span>
+              </button>
+            )}
             <PrimaryButton
               onClick={() => setIsAddMemberModalOpen(true)}
               className="h-9 sm:h-10 w-full sm:w-auto py-0 justify-center text-xs rounded"
@@ -2692,6 +2704,12 @@ export function MembersView({
             }
           } catch {}
         }}
+      />
+
+      <PilotRegistryModal
+        isOpen={isPilotModalOpen}
+        onClose={() => setIsPilotModalOpen(false)}
+        members={guildMembers}
       />
 
       <AddMemberModal

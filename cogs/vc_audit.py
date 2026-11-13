@@ -16,8 +16,27 @@ from services.discord_utils import (
     COMMANDER_VOICE_CHANNEL_IDS,
 )
 from services.sheets_engine.formatting import clean_pilot_name
+from services import supabase_service
 
 logger = logging.getLogger("VCAuditCog")
+
+
+def _get_pilot_mappings_ssot(guild_id: int) -> List[Dict[str, Any]]:
+    """
+    Fetches active pilot mappings from Supabase public.member_pilots (SSOT)
+    and refreshes the local SQLite cache. Falls back to SQLite if Supabase is unavailable.
+    """
+    try:
+        remote = supabase_service.get_active_member_pilots_from_supabase()
+        if remote is not None:
+            try:
+                database.replace_pilot_mappings_cache(guild_id, remote)
+            except Exception as cache_err:
+                logger.warning(f"Failed to refresh SQLite pilot cache: {cache_err}")
+            return remote
+    except Exception as e:
+        logger.warning(f"Supabase pilot lookup failed, falling back to SQLite: {e}")
+    return database.get_pilot_mappings(guild_id)
 
 # Known guild pilot / alt pairings
 KNOWN_PILOT_ALIASES: Dict[str, str] = {
@@ -789,7 +808,7 @@ class VCPresetControlView(EphemeralAutoCloseView):
         candidate_missing = [m for m in role_members if m not in vc_members]
 
         try:
-            db_mappings = database.get_pilot_mappings(self.guild.id)
+            db_mappings = await asyncio.to_thread(_get_pilot_mappings_ssot, self.guild.id)
         except Exception as e:
             logger.warning(f"Error fetching pilot mappings: {e}")
             db_mappings = []
@@ -1067,6 +1086,13 @@ class AddPilotModal(discord.ui.Modal, title="✈️ Link Pilot to Member"):
             await interaction.followup.send(f"❌ Could not find target member: `{m_raw}`. Use their exact Discord name or ID.", ephemeral=True)
             return
 
+        await asyncio.to_thread(
+            supabase_service.upsert_member_pilot_in_supabase,
+            pilot_member.id,
+            pilot_member.display_name,
+            target_member.id,
+            created_by=str(interaction.user.id),
+        )
         database.add_pilot_mapping(
             guild_id=guild.id,
             pilot_user_id=pilot_member.id,
@@ -1087,7 +1113,7 @@ class RemovePilotSelect(discord.ui.Select):
             label = f"{m['pilot_name']} -> {m['member_name']}"[:100]
             options.append(discord.SelectOption(
                 label=label,
-                value=str(m["pilot_user_id"]),
+                value=f"{m['pilot_user_id']}:{m['member_user_id']}",
                 description=f"Unlink pilot {m['pilot_name']}"[:100],
                 emoji="✈️"
             ))
@@ -1100,8 +1126,16 @@ class RemovePilotSelect(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction):
-        pilot_id = int(self.values[0])
-        database.remove_pilot_mapping(interaction.guild.id, pilot_id)
+        raw_val = self.values[0]
+        if ":" in raw_val:
+            p_str, m_str = raw_val.split(":", 1)
+            pilot_id = int(p_str)
+            member_id: Optional[int] = int(m_str)
+        else:
+            pilot_id = int(raw_val)
+            member_id = None
+        await asyncio.to_thread(supabase_service.remove_member_pilot_in_supabase, pilot_id, member_id)
+        database.remove_pilot_mapping(interaction.guild.id, pilot_id, member_id)
         view: ManagePilotsView = self.view
         embed = view.build_embed()
         view.refresh_dropdown()
@@ -1120,12 +1154,12 @@ class ManagePilotsView(EphemeralAutoCloseView):
         for item in list(self.children):
             if isinstance(item, RemovePilotSelect):
                 self.remove_item(item)
-        mappings = database.get_pilot_mappings(self.guild.id)
+        mappings = _get_pilot_mappings_ssot(self.guild.id)
         if mappings:
             self.add_item(RemovePilotSelect(mappings))
 
     def build_embed(self) -> discord.Embed:
-        mappings = database.get_pilot_mappings(self.guild.id)
+        mappings = _get_pilot_mappings_ssot(self.guild.id)
         embed = discord.Embed(
             title="✈️ VC Pilot Attendance Registry",
             color=discord.Color.blue(),

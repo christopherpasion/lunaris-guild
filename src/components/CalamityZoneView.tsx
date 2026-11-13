@@ -1282,7 +1282,7 @@ export function CalamityZoneView({
                                       )
                                     }
                                     disabled={actionBusyKey === busyKey}
-                                    className="border border-emerald-500/50 bg-emerald-950/30 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-900/40 hover:border-emerald-400 disabled:opacity-50 rounded transition-colors cursor-pointer"
+                                    className="min-h-[36px] sm:min-h-0 border border-emerald-500/50 bg-emerald-950/30 px-3 py-1.5 sm:px-2.5 sm:py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-900/40 hover:border-emerald-400 disabled:opacity-50 rounded transition-colors cursor-pointer"
                                   >
                                     {actionBusyKey === busyKey ? "Saving..." : "Done"}
                                   </button>
@@ -1294,7 +1294,7 @@ export function CalamityZoneView({
                                       handleCancelIds(group.allQueueIds, `cancel-${busyKey}`)
                                     }
                                     disabled={actionBusyKey === `cancel-${busyKey}`}
-                                    className="border border-rose-500/40 bg-rose-950/20 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-950/40 disabled:opacity-50 rounded transition-colors cursor-pointer"
+                                    className="min-h-[36px] sm:min-h-0 border border-rose-500/40 bg-rose-950/20 px-3 py-1.5 sm:px-2.5 sm:py-1 text-[11px] text-rose-300 hover:bg-rose-950/40 disabled:opacity-50 rounded transition-colors cursor-pointer"
                                   >
                                     {actionBusyKey === `cancel-${busyKey}`
                                       ? "Cancelling..."
@@ -1526,7 +1526,7 @@ export function CalamityZoneView({
                                     openCompleteRunModal([entry.id], busyKey, false)
                                   }
                                   disabled={actionBusyKey === busyKey}
-                                  className="border border-emerald-500/50 bg-emerald-950/30 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-900/40 hover:border-emerald-400 disabled:opacity-50 rounded transition-colors cursor-pointer"
+                                  className="min-h-[36px] sm:min-h-0 border border-emerald-500/50 bg-emerald-950/30 px-3 py-1.5 sm:px-2.5 sm:py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-900/40 hover:border-emerald-400 disabled:opacity-50 rounded transition-colors cursor-pointer"
                                 >
                                   {actionBusyKey === busyKey ? "Saving..." : "Done"}
                                 </button>
@@ -1538,7 +1538,7 @@ export function CalamityZoneView({
                                     handleCancelIds([entry.id], `cancel-${busyKey}`)
                                   }
                                   disabled={actionBusyKey === `cancel-${busyKey}`}
-                                  className="border border-rose-500/40 bg-rose-950/20 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-950/40 disabled:opacity-50 rounded transition-colors cursor-pointer"
+                                  className="min-h-[36px] sm:min-h-0 border border-rose-500/40 bg-rose-950/20 px-3 py-1.5 sm:px-2.5 sm:py-1 text-[11px] text-rose-300 hover:bg-rose-950/40 disabled:opacity-50 rounded transition-colors cursor-pointer"
                                 >
                                   {actionBusyKey === `cancel-${busyKey}`
                                     ? "Cancelling..."
