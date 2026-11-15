@@ -451,3 +451,36 @@ def test_fetch_pending_web_auction_requests_includes_rotated_discord_siblings_an
     assert rotated["status"] == "Pending"
     assert rotated["created_at"] == "2026-11-05 08:09:05"
     assert rotated["sheet_synced"] == 0
+
+
+def test_web_ingest_high_water_mark_delta_and_hourly_resync(monkeypatch):
+    """_ingest_web_auction_requests_paginated tracks high-water mark to avoid full-table re-reads."""
+    import cogs.guild_auction as ga
+
+    cog = ga.GuildAuction.__new__(ga.GuildAuction)
+    calls = []
+    now_clock = [1000.0]
+
+    def fake_fetch(limit, after_updated_at=None, after_request_id=None, include_status_updates=False):
+        calls.append((after_updated_at, after_request_id))
+        if after_updated_at is None:
+            return [{"request_id": "web-10", "updated_at": "2026-11-16T01:00:00+00:00"}]
+        return []
+
+    monkeypatch.setattr(ga, "fetch_pending_web_auction_requests", fake_fetch)
+    monkeypatch.setattr(ga.database, "insert_web_auction_requests_if_missing", lambda rows: len(rows))
+    monkeypatch.setattr(ga.time, "monotonic", lambda: now_clock[0])
+
+    # 1. Initial boot poll starts from None and records high-water mark
+    assert cog._ingest_web_auction_requests_paginated(page_size=50) == 1
+    assert calls[0] == (None, None)
+
+    # 2. Subsequent poll within 60 minutes starts at high-water mark (returns 0 rows)
+    now_clock[0] = 1030.0
+    assert cog._ingest_web_auction_requests_paginated(page_size=50) == 0
+    assert calls[1] == ("2026-11-16T01:00:00+00:00", "web-10")
+
+    # 3. After 60 minutes, performs safety full resync from None
+    now_clock[0] = 4605.0
+    assert cog._ingest_web_auction_requests_paginated(page_size=50) == 1
+    assert calls[2] == (None, None)

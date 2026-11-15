@@ -36,9 +36,9 @@ class StorageMaintenanceCog(commands.Cog):
     def cog_unload(self):
         self.retention_loop.cancel()
 
-    @tasks.loop(hours=1)
+    @tasks.loop(hours=6)
     async def retention_loop(self):
-        """Hourly scheduled background task to enforce storage retention policies."""
+        """6-hourly scheduled background task to enforce storage retention policies."""
         # STRICT SAFETY GUARD: Do not execute unless explicitly enabled in configuration
         if not getattr(config, "ENABLE_STORAGE_RETENTION_SCHEDULER", False):
             logger.debug("[Storage Maintenance] Scheduler is inactive (ENABLE_STORAGE_RETENTION_SCHEDULER=False). Skipping run.")

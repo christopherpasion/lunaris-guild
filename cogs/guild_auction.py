@@ -1830,14 +1830,21 @@ class GuildAuction(commands.Cog):
         except Exception:
             pass
 
-    def _ingest_web_auction_requests_paginated(self, page_size: int = 50) -> int:
+    def _ingest_web_auction_requests_paginated(self, page_size: int = 50, force_full: bool = False) -> int:
         """
         Paginates through Supabase web auction requests (and remote status updates) using
-        keyset cursor pagination so >50 pending web rows never starve newer bids.
+        keyset cursor pagination with a high-water mark so idle ticks return 0 rows instead
+        of re-fetching the full table, with a 60-minute safety full resync.
         """
         total_ingested = 0
-        cursor_ts: Optional[str] = None
-        cursor_id: Optional[str] = None
+        now_mono = time.monotonic()
+        last_full = getattr(self, "_web_ingest_last_full_ts", 0.0)
+        hwm_ts = getattr(self, "_web_ingest_hwm_ts", None)
+        hwm_id = getattr(self, "_web_ingest_hwm_id", None)
+
+        do_full_resync = force_full or not hwm_ts or (now_mono - last_full) >= 3600.0
+        cursor_ts: Optional[str] = None if do_full_resync else hwm_ts
+        cursor_id: Optional[str] = None if do_full_resync else hwm_id
         max_pages = 20
 
         for _ in range(max_pages):
@@ -1860,15 +1867,24 @@ class GuildAuction(commands.Cog):
             ingested = database.insert_web_auction_requests_if_missing(batch)
             total_ingested += int(ingested or 0)
 
+            last_row = batch[-1]
+            raw_ts = last_row.get("updated_at") or last_row.get("created_at")
+            next_ts = raw_ts.isoformat() if hasattr(raw_ts, "isoformat") else str(raw_ts or "")
+            next_id = str(last_row.get("request_id") or "")
+
+            if used_cursor_call and next_ts:
+                self._web_ingest_hwm_ts = next_ts
+                self._web_ingest_hwm_id = next_id
+
             if not used_cursor_call or len(batch) < page_size:
                 break
 
-            last_row = batch[-1]
-            next_ts = str(last_row.get("updated_at") or last_row.get("created_at") or "")
-            next_id = str(last_row.get("request_id") or "")
             if not next_ts or (next_ts == cursor_ts and next_id == cursor_id):
                 break
             cursor_ts, cursor_id = next_ts, next_id
+
+        if do_full_resync:
+            self._web_ingest_last_full_ts = now_mono
 
         return total_ingested
 
