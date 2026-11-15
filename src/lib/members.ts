@@ -99,13 +99,16 @@ export function normalizeMemberRow(row: any): Member {
       row.census_response ||
       (typeof (stats as any).census_response === "string" ? (stats as any).census_response : ""),
     previousIgns: Array.isArray(row.previous_igns) ? row.previous_igns : [],
-    pendingProofUrl:
-      (Array.isArray(effectiveStat?.screenshot_urls) && effectiveStat.screenshot_urls[0]) ||
-      (Array.isArray(effectiveStat?.stats?.screenshot_urls) && effectiveStat.stats.screenshot_urls[0]) ||
-      effectiveStat?.screenshot_url ||
-      effectiveStat?.stats?.screenshot_url ||
-      null,
-    pendingProofUrls: Array.isArray(effectiveStat?.screenshot_urls)
+    pendingProofUrl: Boolean(effectiveStat?.stats?.proof_expired)
+      ? null
+      : (Array.isArray(effectiveStat?.screenshot_urls) && effectiveStat.screenshot_urls[0]) ||
+        (Array.isArray(effectiveStat?.stats?.screenshot_urls) && effectiveStat.stats.screenshot_urls[0]) ||
+        effectiveStat?.screenshot_url ||
+        effectiveStat?.stats?.screenshot_url ||
+        null,
+    pendingProofUrls: Boolean(effectiveStat?.stats?.proof_expired)
+      ? []
+      : Array.isArray(effectiveStat?.screenshot_urls)
       ? effectiveStat.screenshot_urls.filter((u: any) => typeof u === "string" && Boolean(u.trim()))
       : Array.isArray(effectiveStat?.stats?.screenshot_urls)
       ? effectiveStat.stats.screenshot_urls.filter((u: any) => typeof u === "string" && Boolean(u.trim()))

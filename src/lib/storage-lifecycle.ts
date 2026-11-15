@@ -256,14 +256,15 @@ export async function runStorageRetentionLifecycle(
                 .maybeSingle();
 
               if (currentRecord && currentRecord.stats) {
+                const { screenshot_url: _removedUrl, screenshot_urls: _removedUrls, ...restStats } = currentRecord.stats as Record<string, any>;
                 const updatedStats = {
-                  ...currentRecord.stats,
+                  ...restStats,
                   proof_expired: true,
                   proof_expired_at: nowIso
                 };
                 const updateBuilder = supabaseClient
                   .from("member_stats")
-                  .update({ stats: updatedStats });
+                  .update({ stats: updatedStats, screenshot_url: null });
                 if (updateBuilder && typeof updateBuilder.eq === "function") {
                   await updateBuilder.eq("id", statId);
                 } else {

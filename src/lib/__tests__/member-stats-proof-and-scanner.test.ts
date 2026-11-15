@@ -3281,6 +3281,41 @@ describe("Member Stats Proof & Scanner Robustness (TASK-STATS-PROOF-FIX)", () =>
       expect(insertedPayload.stats.defensive).toBe(763);
       expect(insertedPayload.stats.title).toBe("Archmage");
     });
+
+    it("29. normalizeMemberRow suppresses pendingProofUrl and pendingProofUrls when stats.proof_expired is true", () => {
+      const mockExpiredRow = {
+        id: "mem-expired-uuid",
+        ign: "Oinkie",
+        main_class: "High Wizard",
+        role: "DPS",
+        status: "Active",
+        member_stats: [
+          {
+            source: "member_edit",
+            screenshot_url: "proofs/mem-expired-uuid/stale.jpg",
+            stats: {
+              hp: 142742,
+              gearRating: 68061,
+              aggressive: 821,
+              defensive: 763,
+              proof_expired: true,
+              proof_expired_at: "2026-11-15T20:00:00Z",
+              screenshot_url: "proofs/mem-expired-uuid/stale.jpg",
+              screenshot_urls: ["proofs/mem-expired-uuid/stale.jpg"]
+            },
+            captured_at: "2026-11-04T09:36:42Z"
+          }
+        ]
+      };
+
+      const normalized = normalizeMemberRow(mockExpiredRow);
+      expect(normalized.stats.hp).toBe(142742);
+      expect(normalized.stats.gearRating).toBe(68061);
+      expect((normalized.stats as any).proof_expired).toBe(true);
+      expect(normalized.pendingProofUrl).toBeNull();
+      expect(normalized.pendingProofUrls).toEqual([]);
+    });
   });
 });
+
 
