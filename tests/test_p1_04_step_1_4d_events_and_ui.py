@@ -488,3 +488,59 @@ def test_b10_f11_and_f12_my_bids_embed_cap_and_cancel_select_long_item(isolated_
         owner_interaction.response.edit_message.assert_called_once()
 
     asyncio.run(_test())
+
+
+def test_my_bids_and_cancel_fallback_when_sqlite_user_id_is_zero(isolated_ui_db, auction_cog):
+    """
+    Regression test: When SQLite auction_requests has user_id=0 (e.g. after rehydration or web bid),
+    build_my_bids_embed and AuctionCancelSelect.callback resolve and pass the member's IGN so
+    their active bids are still visible and cancellable.
+    """
+    import cogs.guild_auction as ga_mod
+
+    database.save_auction_request_units([{
+        "request_id": "1558355543364468737-1-1",
+        "message_id": 1558355543364468737,
+        "user_id": 0,
+        "ign": "上帝Joshii",
+        "category": "Gear",
+        "item": "Lvl 90 Royal Orleans Necklace",
+        "canonical_item": "Lvl 90 Royal Orleans Necklace",
+        "unit_label": "1/1",
+        "qty_total": 1,
+        "status": "Pending",
+        "message_link": "https://discord.com/channels/1/2/1558355543364468737",
+        "created_at": "2026-10-24 14:53:25",
+        "updated_at": "2026-11-10 07:30:59",
+        "sheet_synced": 1,
+    }])
+
+    async def _test():
+        embed, bids = ga_mod.build_my_bids_embed(410062059779129365, "- Joshii", ign="上帝Joshii")
+        assert len(bids) == 1
+        assert bids[0]["display_item"] == "Lvl 90 Royal Orleans Necklace"
+        assert "Lvl 90 Royal Orleans Necklace" in embed.description
+
+        panel_view = ga_mod.AuctionEphemeralPanelView(
+            user_id=410062059779129365,
+            cog=auction_cog,
+            active_tab="My Bids",
+        )
+        panel_view.attach_my_bids_controls(bids)
+        cancel_select = [c for c in panel_view.children if isinstance(c, ga_mod.AuctionCancelSelect)][0]
+
+        owner_interaction = MagicMock()
+        owner_interaction.user.id = 410062059779129365
+        owner_interaction.user.display_name = "- Joshii"
+        owner_interaction.response.edit_message = AsyncMock()
+
+        with patch("cogs.guild_auction.resolve_interaction_ign", return_value="上帝Joshii"), \
+             patch("cogs.guild_auction.cancel_single_auction_item_in_supabase"), \
+             patch.object(discord.ui.Select, "values", new=[cancel_select.options[0].value]):
+            await cancel_select.callback(owner_interaction)
+
+        assert database.get_auction_request_by_id("1558355543364468737-1-1")["status"] == "Cancelled"
+        owner_interaction.response.edit_message.assert_called_once()
+
+    asyncio.run(_test())
+

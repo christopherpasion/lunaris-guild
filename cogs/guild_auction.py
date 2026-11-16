@@ -14,7 +14,7 @@ import database
 from services.auction_parser import parse_auction_post, sanitize_item_name, canonicalize_item_name
 import services.sheets as ss
 from services.sheets_queue import pace_sheets_api_call, classify_sheets_exception
-from services.discord_utils import UserEphemeralManager, is_officer, COMMANDER_ROLE_ID, ResilientView
+from services.discord_utils import UserEphemeralManager, is_officer, COMMANDER_ROLE_ID, ResilientView, resolve_interaction_ign
 from services.supabase_service import (
     sync_auction_requests_to_supabase,
     update_auction_request_status_in_supabase,
@@ -119,13 +119,31 @@ def build_category_embed(category: str, icon: str, color: int) -> discord.Embed:
     return embed
 
 
-def build_my_bids_embed(user_id: int, user_display_name: str) -> Tuple[discord.Embed, List[Dict[str, Any]]]:
-    bids = database.get_user_active_bids(user_id)
+def build_my_bids_embed(
+    user_id: int,
+    user_display_name: str,
+    ign: Optional[str] = None,
+) -> Tuple[discord.Embed, List[Dict[str, Any]]]:
+    resolved_ign = (ign or "").strip()
+    if not resolved_ign and int(user_id or 0) > 0:
+        try:
+            m_data = database.get_member_by_user_id(user_id)
+            if isinstance(m_data, dict):
+                resolved_ign = (m_data.get("ign") or "").strip()
+        except Exception:
+            resolved_ign = ""
+
+    try:
+        bids = database.get_user_active_bids(user_id, ign=resolved_ign or None)
+    except TypeError:
+        bids = database.get_user_active_bids(user_id)
+
     if not bids:
+        display_label = resolved_ign or user_display_name
         embed = discord.Embed(
             title="📋 My Guild Auction Bids",
             description=(
-                f"👤 **Member**: `{user_display_name}`\n"
+                f"👤 **Member**: `{display_label}`\n"
                 f"📦 **Active Bids**: `0 / 20 pending items`\n\n"
                 f"You currently have no active bids in Guild Auction.\n\n"
                 f"**How to place a bid:**\n"
@@ -246,7 +264,11 @@ class AuctionCancelSelect(discord.ui.Select):
                 return
 
         # Cancel in SQLite
-        cancelled_count = database.cancel_single_auction_item(msg_id, item_name, interaction.user.id)
+        resolved_ign = (resolve_interaction_ign(interaction) or "").strip() or None
+        try:
+            cancelled_count = database.cancel_single_auction_item(msg_id, item_name, interaction.user.id, ign=resolved_ign)
+        except TypeError:
+            cancelled_count = database.cancel_single_auction_item(msg_id, item_name, interaction.user.id)
         if cancelled_count == 0:
             await self.panel_view.switch_tab(
                 interaction,
@@ -368,7 +390,8 @@ class AuctionEphemeralPanelView(ResilientView):
         elif tab == "Relic":
             embed = build_category_embed("Relic", "🏺", 0x1ABC9C)
         elif tab == "My Bids":
-            embed, bids = build_my_bids_embed(interaction.user.id, interaction.user.display_name)
+            resolved_ign = resolve_interaction_ign(interaction)
+            embed, bids = build_my_bids_embed(interaction.user.id, interaction.user.display_name, ign=resolved_ign)
             if cancel_notice:
                 combined = f"{cancel_notice}\n\n" + (embed.description or "")
                 if len(combined) > 4000:
@@ -434,7 +457,8 @@ class AuctionQueueView(ResilientView):
         elif tab == "Relic":
             embed = build_category_embed("Relic", "🏺", 0x1ABC9C)
         elif tab == "My Bids":
-            embed, bids = build_my_bids_embed(interaction.user.id, interaction.user.display_name)
+            resolved_ign = resolve_interaction_ign(interaction)
+            embed, bids = build_my_bids_embed(interaction.user.id, interaction.user.display_name, ign=resolved_ign)
             if bids:
                 panel_view.attach_my_bids_controls(bids)
         else:
@@ -1653,7 +1677,7 @@ class GuildAuction(commands.Cog):
                 })
 
         # Check for duplicate pending items
-        active_bids = database.get_user_active_bids(message.author.id)
+        active_bids = database.get_user_active_bids(message.author.id, ign=ign)
         active_items = {b["display_item"].lower(): b for b in active_bids}
         duplicate_items = []
         for item_req in res.items:
