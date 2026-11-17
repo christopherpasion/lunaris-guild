@@ -2494,9 +2494,32 @@ async def execute_member_job_change(
         database.update_member_class_by_ign(ign, new_class)
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(
-                asyncio.to_thread(supabase_service.update_member_class_in_supabase, ign, new_class)
-            )
+            discord_name_val = getattr(member, "name", None) if member else None
+
+            def _sync_class_or_full_profile() -> None:
+                updated = supabase_service.update_member_class_in_supabase(ign, new_class)
+                if not updated:
+                    full_prof: Dict[str, Any] = {}
+                    if user_id:
+                        try:
+                            local_prof = database.get_member_by_user_id(user_id)
+                            if isinstance(local_prof, dict):
+                                full_prof.update(local_prof)
+                        except Exception:
+                            pass
+                    full_prof["ign"] = ign
+                    full_prof["class"] = new_class
+                    if is_ult:
+                        full_prof["has_ultimate"] = True
+                        full_prof["ultimate_skill"] = True
+                    supabase_service.sync_member_profile_to_supabase(
+                        ign,
+                        full_prof,
+                        discord_id=str(user_id) if user_id else None,
+                        discord_name=discord_name_val,
+                    )
+
+            loop.create_task(asyncio.to_thread(_sync_class_or_full_profile))
         except RuntimeError:
             pass
 

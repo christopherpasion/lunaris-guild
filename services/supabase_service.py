@@ -546,8 +546,10 @@ def sync_member_profile_to_supabase(
         gear_rating = int(profile_data.get("gear_rating") or profile_data.get("gear") or 0)
         perf_score = max(0, min(100, round((gear_rating / 80000.0) * 100)))
 
-        d_id = str(discord_id).strip() if discord_id else None
-        d_name = str(discord_name).strip() if discord_name else None
+        raw_did = discord_id if discord_id not in (None, "") else (profile_data.get("discord_id") or profile_data.get("user_id"))
+        d_id = str(raw_did).strip() if raw_did is not None and str(raw_did).strip() not in ("", "0", "-1", "None") else None
+        raw_dname = discord_name if discord_name not in (None, "") else (profile_data.get("discord_name") or profile_data.get("username"))
+        d_name = str(raw_dname).strip() if raw_dname is not None and str(raw_dname).strip() not in ("", "None") else None
 
         stat_block = {
             "gearRating": gear_rating,
@@ -2003,7 +2005,10 @@ def create_supabase_job_change_request(
             row = cur.fetchone()
             return str(row[0]) if row else None
     except Exception as e:
-        logger.error(f"Error creating job change request in Supabase: {e}")
+        if "does not belong to a valid guild member in public.members" in str(e):
+            logger.warning(f"Skipping Supabase job change request for unregistered/Adventurer member ({ign}, {discord_id}): {e}")
+        else:
+            logger.error(f"Error creating job change request in Supabase: {e}")
         raise
     finally:
         if conn:

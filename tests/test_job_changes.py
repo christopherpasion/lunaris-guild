@@ -299,3 +299,50 @@ def test_job_revert_reminder_lifecycle(setup_teardown):
     # Should no longer be pending
     pending_resolved = get_pending_revert_reminders()
     assert not any(p["id"] == req_id for p in pending_resolved)
+
+
+@pytest.mark.anyio
+async def test_execute_member_job_change_falls_back_to_full_supabase_sync_for_adventurer():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+    import discord
+    from cogs.profile import execute_member_job_change
+
+    mock_guild = MagicMock(spec=discord.Guild)
+    mock_guild.id = 1313387745241989181
+    mock_guild.roles = []
+    mock_channel = MagicMock(spec=discord.TextChannel)
+    mock_channel.send = AsyncMock()
+    mock_guild.get_channel = MagicMock(return_value=mock_channel)
+
+    mock_member = MagicMock(spec=discord.Member)
+    mock_member.id = 1531662847044489227
+    mock_member.name = "siberianhusky_user"
+    mock_member.roles = []
+    mock_guild.me.guild_permissions.manage_roles = False
+
+    with patch("services.sheets.update_sheet_member_class", return_value=False), \
+         patch("services.supabase_service.update_member_class_in_supabase", return_value=False) as mock_upd, \
+         patch("services.supabase_service.sync_member_profile_to_supabase", return_value=True) as mock_sync, \
+         patch("database.get_member_by_user_id", return_value={"user_id": 1531662847044489227, "ign": "SiberianHusky", "hp": 170000, "gear_rating": 72415}):
+        success, _ = await execute_member_job_change(
+            guild=mock_guild,
+            member=mock_member,
+            ign="SiberianHusky",
+            old_class="Adventurer",
+            new_class="Creator",
+            reason="pve",
+            reviewer="- Joshii",
+            is_ult=False,
+        )
+        assert success is True
+        await asyncio.sleep(0.05)
+        mock_upd.assert_called_once_with("SiberianHusky", "Creator")
+        mock_sync.assert_called_once()
+        args, kwargs = mock_sync.call_args
+        assert args[0] == "SiberianHusky"
+        assert args[1]["class"] == "Creator"
+        assert args[1]["gear_rating"] == 72415
+        assert kwargs["discord_id"] == "1531662847044489227"
+        assert kwargs["discord_name"] == "siberianhusky_user"
+
