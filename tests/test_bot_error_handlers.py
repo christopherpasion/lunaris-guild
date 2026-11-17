@@ -46,6 +46,68 @@ async def test_on_command_error_handles_permissions_and_unexpected_errors(caplog
         assert any(r.levelno == logging.ERROR for r in caplog.records)
 
 
+def test_portal_login_defers_before_network_calls():
+    """
+    LUNARIS-BOT-7: handle_portal_login must defer(ephemeral=True) before running
+    Discord/Supabase I/O so >3s roundtrips do not trigger 404 Unknown interaction (10062).
+    """
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from types import SimpleNamespace
+    import cogs.profile as profile_mod
+
+    call_order = []
+
+    async def _run():
+        view = profile_mod.MemberPortalDeskView()
+        interaction = MagicMock()
+        interaction.client = MagicMock()
+        interaction.guild = MagicMock()
+        interaction.user = MagicMock()
+        interaction.user.id = 366619781073338369
+        interaction.user.display_name = "chuv"
+        interaction.response.is_done.return_value = False
+
+        async def _defer(*args, **kwargs):
+            call_order.append("defer")
+            interaction.response.is_done.return_value = True
+
+        async def _followup_send(*args, **kwargs):
+            call_order.append("followup")
+
+        interaction.response.defer = AsyncMock(side_effect=_defer)
+        interaction.followup.send = AsyncMock(side_effect=_followup_send)
+
+        async def _reval(*args, **kwargs):
+            call_order.append("revalidate")
+            return SimpleNamespace(ok=True, is_officer=False)
+
+        def _get_member(*args, **kwargs):
+            call_order.append("get_member")
+            return {
+                "ign": "chuv",
+                "status": "Active",
+                "main_class": "Druid",
+                "main_team_assignment": "Elite",
+            }
+
+        def _create_otp(*args, **kwargs):
+            call_order.append("create_otp")
+            return True
+
+        with patch("cogs.profile.revalidate_guild_member", side_effect=_reval), \
+             patch("cogs.profile.supabase_service.get_member_by_discord_id", side_effect=_get_member), \
+             patch("cogs.profile.supabase_service.create_portal_otp_entry", side_effect=_create_otp):
+            await view.handle_portal_login(interaction)
+
+        assert call_order == ["defer", "revalidate", "get_member", "create_otp", "followup"]
+        interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+        interaction.followup.send.assert_awaited_once()
+        interaction.response.send_message.assert_not_called()
+
+    asyncio.run(_run())
+
+
+
 @async_test
 async def test_guild_auction_sync_429_cooldown_and_escalation(monkeypatch, caplog):
     mock_bot = MagicMock()
@@ -96,3 +158,65 @@ async def test_guild_auction_sync_429_cooldown_and_escalation(monkeypatch, caplo
         assert calls["count"] == 3
         assert cog._consecutive_transient_sync_failures == 3
         assert any(r.levelno == logging.ERROR for r in caplog.records)
+
+
+def test_portal_login_defers_before_network_calls():
+    """
+    LUNARIS-BOT-7: handle_portal_login must defer(ephemeral=True) before running
+    Discord/Supabase I/O so >3s roundtrips do not trigger 404 Unknown interaction (10062).
+    """
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from types import SimpleNamespace
+    import cogs.profile as profile_mod
+
+    call_order = []
+
+    async def _run():
+        view = profile_mod.MemberPortalDeskView()
+        interaction = MagicMock()
+        interaction.client = MagicMock()
+        interaction.guild = MagicMock()
+        interaction.user = MagicMock()
+        interaction.user.id = 366619781073338369
+        interaction.user.display_name = "chuv"
+        interaction.response.is_done.return_value = False
+
+        async def _defer(*args, **kwargs):
+            call_order.append("defer")
+            interaction.response.is_done.return_value = True
+
+        async def _followup_send(*args, **kwargs):
+            call_order.append("followup")
+
+        interaction.response.defer = AsyncMock(side_effect=_defer)
+        interaction.followup.send = AsyncMock(side_effect=_followup_send)
+
+        async def _reval(*args, **kwargs):
+            call_order.append("revalidate")
+            return SimpleNamespace(ok=True, is_officer=False)
+
+        def _get_member(*args, **kwargs):
+            call_order.append("get_member")
+            return {
+                "ign": "chuv",
+                "status": "Active",
+                "main_class": "Druid",
+                "main_team_assignment": "Elite",
+            }
+
+        def _create_otp(*args, **kwargs):
+            call_order.append("create_otp")
+            return True
+
+        with patch("cogs.profile.revalidate_guild_member", side_effect=_reval), \
+             patch("cogs.profile.supabase_service.get_member_by_discord_id", side_effect=_get_member), \
+             patch("cogs.profile.supabase_service.create_portal_otp_entry", side_effect=_create_otp):
+            await view.handle_portal_login(interaction)
+
+        assert call_order == ["defer", "revalidate", "get_member", "create_otp", "followup"]
+        interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+        interaction.followup.send.assert_awaited_once()
+        interaction.response.send_message.assert_not_called()
+
+    asyncio.run(_run())
+

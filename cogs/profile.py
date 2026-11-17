@@ -21,6 +21,7 @@ from services.discord_utils import (
     EphemeralAutoCloseView,
     UserEphemeralManager,
     get_attachment_size_bytes,
+    ResilientView,
 )
 
 logger = logging.getLogger("ProfileCog")
@@ -3632,7 +3633,7 @@ class MemberPortalPasswordModal(discord.ui.Modal, title="🔐 Set Portal Web Pas
             await interaction.response.send_message("❌ Failed to save password. Please contact an Officer.", ephemeral=True)
 
 
-class MemberPortalDeskView(discord.ui.View):
+class MemberPortalDeskView(ResilientView):
     """
     Persistent view for #member-portal allowing active guild members
     to generate 1-click magic login links, 6-digit PINs, or set web passwords.
@@ -3650,6 +3651,10 @@ class MemberPortalDeskView(discord.ui.View):
         await self.handle_portal_login(interaction)
 
     async def handle_portal_login(self, interaction: discord.Interaction):
+        # Acknowledge within Discord's 3-second deadline before running Discord/Supabase I/O
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
+
         check = await revalidate_guild_member(
             interaction.client,
             interaction.user.id,
@@ -3657,7 +3662,7 @@ class MemberPortalDeskView(discord.ui.View):
             prefer_live_fetch=True,
         )
         if not check.ok:
-            await interaction.response.send_message(check.message, ephemeral=True)
+            await interaction.followup.send(check.message, ephemeral=True)
             return
 
         user_id = str(interaction.user.id)
@@ -3666,20 +3671,20 @@ class MemberPortalDeskView(discord.ui.View):
 
         if not is_admin:
             if not member:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     "❌ **Access Denied**: Your Discord account is not registered on the Lunaris roster.\n"
                     "If you are a new recruit, please submit your stats in `#stat-check` first!",
                     ephemeral=True
                 )
                 return
             if str(member.get("status", "")).lower() in ("inactive", "retired"):
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     "❌ **Access Denied**: Inactive members cannot access the command portal.",
                     ephemeral=True
                 )
                 return
             if str(member.get("status", "")).lower() != "active":
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     "❌ **Access Denied**: Only active members on the Lunaris guild roster are permitted to access the portal.",
                     ephemeral=True
                 )
@@ -3694,7 +3699,7 @@ class MemberPortalDeskView(discord.ui.View):
         token = secrets.token_urlsafe(32)
         saved = await asyncio.to_thread(supabase_service.create_portal_otp_entry, user_id, ign, code, token, duration_minutes=15)
         if not saved:
-            await interaction.response.send_message("❌ Could not generate access token. Please try again.", ephemeral=True)
+            await interaction.followup.send("❌ Could not generate access token. Please try again.", ephemeral=True)
             return
 
         web_url = getattr(config, "WEB_URL", "https://www.lunaris-guild.online").rstrip("/")
@@ -3712,7 +3717,7 @@ class MemberPortalDeskView(discord.ui.View):
             color=discord.Color.from_rgb(59, 130, 246)
         )
         embed.set_footer(text="LUNARIS Guild Portal • Temporary Sign-In Link")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @discord.ui.button(
         label="Set Web Password",
@@ -3735,7 +3740,10 @@ class MemberPortalDeskView(discord.ui.View):
             return
 
         user_id = str(interaction.user.id)
-        member = await asyncio.to_thread(supabase_service.get_member_by_discord_id, user_id, include_inactive=True)
+        # Prefer fast local SQLite lookup before send_modal() so Discord's 3s deadline is never breached
+        member = await asyncio.to_thread(database.get_member_by_user_id, interaction.user.id)
+        if not member or not member.get("ign"):
+            member = await asyncio.to_thread(supabase_service.get_member_by_discord_id, user_id, include_inactive=True)
         is_admin = check.is_officer
 
         if not is_admin:
@@ -3783,7 +3791,7 @@ def build_portal_desk_embed() -> discord.Embed:
     return embed
 
 
-class LegacyMemberPortalDeskView(discord.ui.View):
+class LegacyMemberPortalDeskView(ResilientView):
     """Backward-compatible listener for historical desk buttons posted prior to lunaris: namespace migration (B08-F21)."""
     def __init__(self):
         super().__init__(timeout=None)
