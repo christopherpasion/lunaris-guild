@@ -3250,7 +3250,11 @@ class JobRevertDMView(discord.ui.View):
         # 2. Enforce roster eligibility when Supabase is configured (blocking Inactive/Retired non-officers)
         pg_enabled = bool(getattr(config, "ENABLE_POSTGRES", False) and getattr(config, "DATABASE_URL", ""))
         if not check.is_officer and pg_enabled:
-            roster_member = supabase_service.get_member_by_discord_id(str(user_id), include_inactive=True)
+            roster_member = await asyncio.to_thread(
+                supabase_service.get_member_by_discord_id,
+                str(user_id),
+                include_inactive=True,
+            )
             if roster_member is not None:
                 roster_status = str(roster_member.get("status") or "").strip().lower()
                 if roster_status in ("inactive", "retired"):

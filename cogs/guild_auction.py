@@ -177,6 +177,8 @@ def build_my_bids_embed(
         msg_link = b.get("message_link", "")
 
         pos, total = database.get_member_queue_position(item_name, created_at, ign=b.get("ign"))
+        b["_queue_pos"] = pos
+        b["_queue_total"] = total
         pos_str = f"**#{pos} of {total}**" if total > 1 else "**#1 (Next in line!)**"
         link_str = f" • [🔗 Jump to Post]({msg_link})" if msg_link else ""
 
@@ -201,6 +203,30 @@ def build_my_bids_embed(
     return embed, bids
 
 
+def _prepare_panel_tab_data(
+    tab: str,
+    interaction: discord.Interaction,
+    cancel_notice: Optional[str] = None,
+) -> Tuple[discord.Embed, List[Dict[str, Any]]]:
+    """Builds ephemeral auction panel embed and bid list synchronously inside a worker thread."""
+    if tab == "Card":
+        return build_category_embed("Card", "🎴", 0x9B59B6), []
+    if tab == "Gear":
+        return build_category_embed("Gear", "⚔️", 0xE67E22), []
+    if tab == "Relic":
+        return build_category_embed("Relic", "🏺", 0x1ABC9C), []
+    if tab == "My Bids":
+        resolved_ign = resolve_interaction_ign(interaction)
+        embed, bids = build_my_bids_embed(interaction.user.id, interaction.user.display_name, ign=resolved_ign)
+        if cancel_notice:
+            combined = f"{cancel_notice}\n\n" + (embed.description or "")
+            if len(combined) > 4000:
+                combined = combined[:3940] + "\n*...bids list truncated for display limit*"
+            embed.description = combined
+        return embed, bids
+    return build_category_embed("Card", "🎴", 0x9B59B6), []
+
+
 class AuctionCancelSelect(discord.ui.Select):
     def __init__(self, panel_view: "AuctionEphemeralPanelView", bids: List[Dict[str, Any]], page: int = 0):
         page_size = 25
@@ -215,7 +241,10 @@ class AuctionCancelSelect(discord.ui.Select):
             qty = b.get("qty", 1)
             msg_id = int(b["message_id"])
             created_at = b.get("created_at", "")
-            pos, total = database.get_member_queue_position(item_name, created_at, ign=b.get("ign"))
+            pos = b.get("_queue_pos")
+            total = b.get("_queue_total")
+            if pos is None or total is None:
+                pos, total = database.get_member_queue_position(item_name, created_at, ign=b.get("ign"))
 
             label = f"{item_name[:50]} (x{qty})"
             desc = f"Queue #{pos} of {total}"[:100]
@@ -263,12 +292,19 @@ class AuctionCancelSelect(discord.ui.Select):
                 await interaction.response.send_message("❌ Invalid or expired selection.", ephemeral=True)
                 return
 
-        # Cancel in SQLite
-        resolved_ign = (resolve_interaction_ign(interaction) or "").strip() or None
-        try:
-            cancelled_count = database.cancel_single_auction_item(msg_id, item_name, interaction.user.id, ign=resolved_ign)
-        except TypeError:
-            cancelled_count = database.cancel_single_auction_item(msg_id, item_name, interaction.user.id)
+        # Cancel in SQLite off the asyncio event loop
+        def _cancel_and_check_pending() -> Tuple[int, bool]:
+            resolved_ign = (resolve_interaction_ign(interaction) or "").strip() or None
+            try:
+                cnt = database.cancel_single_auction_item(msg_id, item_name, interaction.user.id, ign=resolved_ign)
+            except TypeError:
+                cnt = database.cancel_single_auction_item(msg_id, item_name, interaction.user.id)
+            if cnt == 0:
+                return 0, False
+            remaining_units = database.get_auction_requests_by_message_id(msg_id)
+            return cnt, any(r.get("status") == "Pending" for r in remaining_units)
+
+        cancelled_count, has_pending = await asyncio.to_thread(_cancel_and_check_pending)
         if cancelled_count == 0:
             await self.panel_view.switch_tab(
                 interaction,
@@ -286,8 +322,6 @@ class AuctionCancelSelect(discord.ui.Select):
             self.panel_view.cog.bot.loop.create_task(self.panel_view.cog.sync_to_sheets())
 
         # Update message reaction if no pending units remain for this message
-        remaining = database.get_auction_requests_by_message_id(msg_id)
-        has_pending = any(r.get("status") == "Pending" for r in remaining)
         if not has_pending and self.panel_view.cog:
             try:
                 ch_id = getattr(config, "GUILD_AUCTION_CHANNEL_ID", 1556068360784191588)
@@ -381,26 +415,10 @@ class AuctionEphemeralPanelView(ResilientView):
             await interaction.response.send_message("❌ This panel belongs to another member.", ephemeral=True)
             return
 
+        embed, bids = await asyncio.to_thread(_prepare_panel_tab_data, tab, interaction, cancel_notice)
         new_view = AuctionEphemeralPanelView(user_id=self.user_id, cog=self.cog, active_tab=tab, bid_page=bid_page)
-
-        if tab == "Card":
-            embed = build_category_embed("Card", "🎴", 0x9B59B6)
-        elif tab == "Gear":
-            embed = build_category_embed("Gear", "⚔️", 0xE67E22)
-        elif tab == "Relic":
-            embed = build_category_embed("Relic", "🏺", 0x1ABC9C)
-        elif tab == "My Bids":
-            resolved_ign = resolve_interaction_ign(interaction)
-            embed, bids = build_my_bids_embed(interaction.user.id, interaction.user.display_name, ign=resolved_ign)
-            if cancel_notice:
-                combined = f"{cancel_notice}\n\n" + (embed.description or "")
-                if len(combined) > 4000:
-                    combined = combined[:3940] + "\n*...bids list truncated for display limit*"
-                embed.description = combined
-            if bids:
-                new_view.attach_my_bids_controls(bids)
-        else:
-            embed = build_category_embed("Card", "🎴", 0x9B59B6)
+        if tab == "My Bids" and bids:
+            new_view.attach_my_bids_controls(bids)
 
         await interaction.response.edit_message(embed=embed, view=new_view)
 
@@ -448,21 +466,10 @@ class AuctionQueueView(ResilientView):
 
     async def _launch_ephemeral_panel(self, interaction: discord.Interaction, tab: str):
         cog = self.cog or interaction.client.get_cog("GuildAuction")
+        embed, bids = await asyncio.to_thread(_prepare_panel_tab_data, tab, interaction)
         panel_view = AuctionEphemeralPanelView(user_id=interaction.user.id, cog=cog, active_tab=tab)
-
-        if tab == "Card":
-            embed = build_category_embed("Card", "🎴", 0x9B59B6)
-        elif tab == "Gear":
-            embed = build_category_embed("Gear", "⚔️", 0xE67E22)
-        elif tab == "Relic":
-            embed = build_category_embed("Relic", "🏺", 0x1ABC9C)
-        elif tab == "My Bids":
-            resolved_ign = resolve_interaction_ign(interaction)
-            embed, bids = build_my_bids_embed(interaction.user.id, interaction.user.display_name, ign=resolved_ign)
-            if bids:
-                panel_view.attach_my_bids_controls(bids)
-        else:
-            embed = build_category_embed("Card", "🎴", 0x9B59B6)
+        if tab == "My Bids" and bids:
+            panel_view.attach_my_bids_controls(bids)
 
         await interaction.response.send_message(embed=embed, view=panel_view, ephemeral=True)
         await UserEphemeralManager.register(

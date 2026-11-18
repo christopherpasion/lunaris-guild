@@ -137,3 +137,38 @@ def test_sqlite_wal_maintenance_loop_error_handling():
             await bot.sqlite_wal_maintenance_loop.coro()
 
     asyncio.run(_test())
+
+
+def test_resilient_view_and_modal_suppress_expired_10062_sentry_noise():
+    async def _test():
+        mock_resp = MagicMock()
+        mock_resp.status = 404
+        mock_resp.reason = "Not Found"
+        expired_err = discord.NotFound(mock_resp, {"code": 10062, "message": "Unknown interaction"})
+
+        view = SampleTestView()
+        modal = SampleTestModal()
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.response = MagicMock()
+        interaction.response.is_done.return_value = False
+        interaction.response.send_message = AsyncMock()
+        interaction.followup = MagicMock()
+        interaction.followup.send = AsyncMock()
+        interaction.user = MagicMock()
+        interaction.user.id = 561764185864667162
+        interaction.user.name = "nzl4187h"
+
+        item = MagicMock()
+        item.custom_id = "auction_queue_btn_card"
+
+        mock_sentry = MagicMock()
+        with patch.dict("sys.modules", {"sentry_sdk": mock_sentry}):
+            await view.on_error(interaction, expired_err, item)
+            await modal.on_error(interaction, expired_err)
+
+        mock_sentry.capture_exception.assert_not_called()
+        interaction.response.send_message.assert_not_called()
+        interaction.followup.send.assert_not_called()
+
+    asyncio.run(_test())
+

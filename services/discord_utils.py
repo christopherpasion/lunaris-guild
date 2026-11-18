@@ -871,6 +871,11 @@ def resolve_interaction_ign(interaction: discord.Interaction) -> Optional[str]:
         return getattr(interaction.user, "display_name", None) or getattr(interaction.user, "name", None)
 
 
+def _is_expired_interaction_error(error: Exception) -> bool:
+    """Returns True when Discord rejected the interaction because its 3s token expired (HTTP 404 / code 10062)."""
+    return isinstance(error, discord.NotFound) and getattr(error, "code", None) == 10062
+
+
 class ResilientView(discord.ui.View):
     """
     Base Discord UI View that intercepts unhandled interaction errors.
@@ -889,6 +894,12 @@ class ResilientView(discord.ui.View):
         user_info = getattr(interaction, "user", None)
         user_id = getattr(user_info, "id", "unknown")
         user_name = getattr(user_info, "name", "unknown")
+
+        if _is_expired_interaction_error(error):
+            logger.warning(
+                f"Interaction expired (10062) in View '{view_name}' item '{item_id}' for user {user_name} ({user_id}): {error}"
+            )
+            return
 
         logger.error(
             f"Unhandled error in View '{view_name}' item '{item_id}' for user {user_name} ({user_id}): {error}",
@@ -927,6 +938,12 @@ class ResilientModal(discord.ui.Modal):
         user_info = getattr(interaction, "user", None)
         user_id = getattr(user_info, "id", "unknown")
         user_name = getattr(user_info, "name", "unknown")
+
+        if _is_expired_interaction_error(error):
+            logger.warning(
+                f"Interaction expired (10062) in Modal '{modal_name}' for user {user_name} ({user_id}): {error}"
+            )
+            return
 
         logger.error(
             f"Unhandled error in Modal '{modal_name}' for user {user_name} ({user_id}): {error}",

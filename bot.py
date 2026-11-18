@@ -288,7 +288,23 @@ async def event_loop_lag_monitor():
     _last_loop_tick = now
     lag = delta - 5.0
     if lag > 2.5:
-        logger.warning(f"⚠️ [EventLoop] Significant event loop lag detected ({lag:.2f}s)! Potential blocking synchronous I/O.")
+        active_tasks = []
+        try:
+            current = asyncio.current_task()
+            for t in asyncio.all_tasks():
+                if t is current or t.done():
+                    continue
+                coro = t.get_coro()
+                coro_name = getattr(coro, "__qualname__", getattr(coro, "__name__", type(coro).__name__))
+                active_tasks.append(coro_name)
+                if len(active_tasks) >= 8:
+                    break
+        except Exception:
+            pass
+        task_hint = f" Active tasks: {', '.join(active_tasks)}" if active_tasks else ""
+        logger.warning(
+            f"⚠️ [EventLoop] Significant event loop lag detected ({lag:.2f}s)! Potential blocking synchronous I/O.{task_hint}"
+        )
 
 
 @tasks.loop(hours=1.0)
