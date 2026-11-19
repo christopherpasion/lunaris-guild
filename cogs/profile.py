@@ -5,7 +5,8 @@ from datetime import datetime, timezone, timedelta
 import logging
 import json
 import asyncio
-from typing import Optional, List, Any, Dict, Union, Tuple, Callable
+from collections import Counter
+from typing import Optional, List, Any, Dict, Union, Tuple, Callable, Literal
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -3844,6 +3845,437 @@ class LegacyMemberPortalDeskView(ResilientView):
         await desk.handle_set_password(interaction)
 
 
+_PRUNE_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_PRUNE_MSG_LINK_RE = re.compile(
+    r"https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/\d+/\d+/(\d{17,22})(?:[/?#].*)?$",
+    re.IGNORECASE,
+)
+
+_PROTECTED_EMBED_TITLE_KEYWORDS = (
+    "WELCOME TO LUNARIS GUILD",
+    "LUNARIS MEMBER PORTAL",
+    "SELF-SERVICE DESK",
+    "LEAVE OF ABSENCE",
+    "EXCUSE LETTER",
+    "STAT REGISTRATION",
+    "CHARACTER STAT",
+    "CALAMITY ZONE",
+    "GUILD AUCTION",
+    "TEMPORARY VOICE",
+    "VOICE CHANNEL HUB",
+)
+
+_PROTECTED_CUSTOM_ID_PREFIXES = (
+    "lunaris_welcome_",
+    "lunaris_btn_join_guild",
+    "lunaris:portal_",
+    "ahc:portal_",
+    "portal_desk_",
+    "ahc:self_service_",
+    "self_service_",
+    "hr_desk:",
+    "loa_desk:",
+    "cz_btn_",
+    "cz_queue_",
+    "auction_queue_btn_",
+    "panel_tab_",
+    "auction_sticky_",
+    "sticky_tutorial_",
+    "progress_launch_",
+    "open_onboarding_ticket_btn",
+    "fill_form_btn",
+    "tv_settings_",
+    "tv_perms_",
+    "tv_load_",
+)
+
+
+def _parse_discord_message_id(raw: Optional[str]) -> Optional[int]:
+    """Parse either a raw numeric message ID or a Discord message link into an integer ID."""
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.isdigit():
+        val = int(cleaned)
+        return val if val >= 10000000000000000 else None
+    match = _PRUNE_MSG_LINK_RE.match(cleaned)
+    if match:
+        val = int(match.group(1))
+        return val if val >= 10000000000000000 else None
+    return None
+
+
+def _get_protected_lunaris_message_ids(channel_id: int) -> set[int]:
+    """Collect active sticky desk and signup panel message IDs that /prune must preserve."""
+    protected: set[int] = set()
+    keys = (
+        f"sticky_tutorial_msg_{channel_id}",
+        f"sticky_self_service_msg_{channel_id}",
+        f"sticky_loa_desk_msg_{channel_id}",
+        "guild_auction_sticky_msg_id",
+        "cz_sticky_message_id",
+    )
+    for k in keys:
+        try:
+            raw_id = str(database.get_setting(k, "") or "").strip()
+            if raw_id.isdigit():
+                protected.add(int(raw_id))
+        except Exception:
+            pass
+
+    if hasattr(database, "get_open_attendance_signup_panels"):
+        try:
+            for panel in database.get_open_attendance_signup_panels() or []:
+                if not isinstance(panel, dict):
+                    continue
+                p_cid = panel.get("channel_id")
+                if p_cid is not None and str(p_cid).isdigit() and int(p_cid) != channel_id:
+                    continue
+                msg_raw = str(panel.get("message_id") or "").strip()
+                if msg_raw.isdigit():
+                    protected.add(int(msg_raw))
+        except Exception:
+            pass
+
+    return protected
+
+
+def _iter_message_components(components: Any):
+    """Yield child components from Discord ActionRow / container trees."""
+    for comp in components or []:
+        yield comp
+        nested = getattr(comp, "children", None)
+        if nested:
+            yield from _iter_message_components(nested)
+
+
+def _is_protected_lunaris_desk_message(
+    msg: discord.Message,
+    protected_ids: set[int],
+    bot_user_id: Optional[int] = None,
+) -> bool:
+    """Return True if a message is a tracked LUNARIS sticky desk, signup panel, or active onboarding card."""
+    msg_id = getattr(msg, "id", None)
+    if msg_id in protected_ids:
+        return True
+
+    author = getattr(msg, "author", None)
+    author_id = getattr(author, "id", None)
+    is_bot_author = bool(getattr(author, "bot", False))
+    if bot_user_id is not None:
+        if author_id != bot_user_id and not is_bot_author:
+            return False
+    elif not is_bot_author:
+        return False
+
+    embeds = getattr(msg, "embeds", None) or []
+    first_title = str(getattr(embeds[0], "title", "") or "").upper() if embeds else ""
+    if any(kw in first_title for kw in _PROTECTED_EMBED_TITLE_KEYWORDS):
+        return True
+
+    components = list(_iter_message_components(getattr(msg, "components", None)))
+    for comp in components:
+        cid = str(getattr(comp, "custom_id", "") or "").strip()
+        if any(cid.startswith(prefix) for prefix in _PROTECTED_CUSTOM_ID_PREFIXES):
+            return True
+
+    if first_title.startswith("APPLICATION #") or "APPLICATION REVIEW" in first_title:
+        has_active_review_btn = any(
+            not bool(getattr(comp, "disabled", False))
+            for comp in components
+            if getattr(comp, "custom_id", None)
+        )
+        if has_active_review_btn:
+            return True
+
+    return False
+
+
+def _message_matches_prune_filters(
+    msg: discord.Message,
+    target_user_id: Optional[int],
+    contains_lower: Optional[str],
+    target_type: str,
+) -> bool:
+    """Evaluate user, substring, and content-type filters for /prune."""
+    author = getattr(msg, "author", None)
+    if target_user_id is not None and getattr(author, "id", None) != target_user_id:
+        return False
+
+    content = str(getattr(msg, "content", "") or "")
+    if contains_lower and contains_lower not in content.lower():
+        return False
+
+    if target_type == "Bots Only":
+        return bool(getattr(author, "bot", False))
+    if target_type == "Humans Only":
+        return not bool(getattr(author, "bot", False))
+    if target_type == "Images & Attachments":
+        if getattr(msg, "attachments", None):
+            return True
+        for emb in getattr(msg, "embeds", None) or []:
+            if getattr(emb, "image", None) and getattr(emb.image, "url", None):
+                return True
+            if getattr(emb, "thumbnail", None) and getattr(emb.thumbnail, "url", None):
+                return True
+        return False
+    if target_type == "Links Only":
+        return bool(_PRUNE_URL_RE.search(content))
+
+    return True
+
+
+def _format_prune_filter_summary(
+    user: Optional[Union[discord.Member, discord.User]],
+    contains: Optional[str],
+    target_type: str,
+    until_message_id: Optional[int],
+    include_pinned: bool,
+) -> str:
+    parts = [f"Type: `{target_type}`"]
+    if user is not None:
+        parts.append(f"User: {user.mention}")
+    if contains:
+        safe_contains = contains.replace("`", "'")
+        parts.append(f"Contains: `{safe_contains}`")
+    if until_message_id is not None:
+        parts.append(f"After ID: `{until_message_id}`")
+    parts.append("Pinned: `Included`" if include_pinned else "Pinned: `Protected`")
+    return " • ".join(parts)
+
+
+async def execute_channel_prune(
+    interaction: discord.Interaction,
+    amount: int,
+    user: Optional[Union[discord.Member, discord.User]] = None,
+    contains: Optional[str] = None,
+    target_type: str = "All",
+    until_message_id: Optional[int] = None,
+    include_pinned: bool = False,
+    bot_user_id: Optional[int] = None,
+) -> discord.Embed:
+    """Scan channel history, delete matched messages safely (<14d bulk + >=14d fallback), and return an audit embed."""
+    channel = interaction.channel
+    protected_ids = _get_protected_lunaris_message_ids(channel.id)
+    target_user_id = getattr(user, "id", None)
+    contains_lower = contains.lower() if contains else None
+    scan_limit = min(max(amount * 5, 250), 1500)
+
+    matched_messages: List[discord.Message] = []
+    skipped_pinned = 0
+    skipped_sticky = 0
+
+    async for msg in channel.history(limit=scan_limit):
+        msg_id = getattr(msg, "id", None)
+        if until_message_id is not None and isinstance(msg_id, int) and msg_id <= until_message_id:
+            break
+
+        if _is_protected_lunaris_desk_message(msg, protected_ids, bot_user_id=bot_user_id):
+            skipped_sticky += 1
+            continue
+
+        if not include_pinned and getattr(msg, "pinned", False):
+            skipped_pinned += 1
+            continue
+
+        if not _message_matches_prune_filters(msg, target_user_id, contains_lower, target_type):
+            continue
+
+        matched_messages.append(msg)
+        if len(matched_messages) >= amount:
+            break
+
+    cutoff_14d = datetime.now(timezone.utc) - timedelta(days=14)
+    recent_msgs: List[discord.Message] = []
+    legacy_msgs: List[discord.Message] = []
+
+    for msg in matched_messages:
+        msg_created = getattr(msg, "created_at", None)
+        if isinstance(msg_created, datetime):
+            if not msg_created.tzinfo:
+                msg_created = msg_created.replace(tzinfo=timezone.utc)
+            if msg_created > cutoff_14d:
+                recent_msgs.append(msg)
+            else:
+                legacy_msgs.append(msg)
+        else:
+            recent_msgs.append(msg)
+
+    bulk_deleted_count = 0
+    legacy_deleted_count = 0
+    author_counts: Counter[str] = Counter()
+
+    def _tally_deleted(deleted_msg: discord.Message) -> None:
+        author = getattr(deleted_msg, "author", None)
+        if author is not None:
+            uid = getattr(author, "id", None)
+            label = f"<@{uid}>" if uid else str(author)
+        else:
+            label = "Unknown"
+        author_counts[label] += 1
+
+    # 1. Fast bulk delete in chunks of 100 for messages < 14 days old
+    for idx in range(0, len(recent_msgs), 100):
+        chunk = recent_msgs[idx:idx + 100]
+        if len(chunk) == 1 or not hasattr(channel, "delete_messages"):
+            for m in chunk:
+                try:
+                    await m.delete()
+                    bulk_deleted_count += 1
+                    _tally_deleted(m)
+                except (discord.NotFound, discord.Forbidden):
+                    pass
+                except Exception as del_err:
+                    logger.debug(f"/prune single recent delete failed for {getattr(m, 'id', '?')}: {del_err}")
+            continue
+
+        try:
+            await channel.delete_messages(chunk)
+            bulk_deleted_count += len(chunk)
+            for m in chunk:
+                _tally_deleted(m)
+        except (discord.HTTPException, TypeError) as bulk_err:
+            logger.warning(f"/prune delete_messages fallback to individual delete: {bulk_err}")
+            for m in chunk:
+                try:
+                    await m.delete()
+                    bulk_deleted_count += 1
+                    _tally_deleted(m)
+                    await asyncio.sleep(0.25)
+                except (discord.NotFound, discord.Forbidden):
+                    pass
+                except Exception as item_err:
+                    logger.debug(f"/prune chunk item delete failed for {getattr(m, 'id', '?')}: {item_err}")
+
+    # 2. Paced sequential fallback for messages >= 14 days old
+    for old_msg in legacy_msgs:
+        try:
+            await old_msg.delete()
+            legacy_deleted_count += 1
+            _tally_deleted(old_msg)
+            await asyncio.sleep(0.35)
+        except (discord.NotFound, discord.Forbidden):
+            pass
+        except Exception as old_err:
+            logger.debug(f"/prune legacy delete failed for {getattr(old_msg, 'id', '?')}: {old_err}")
+
+    total_deleted = bulk_deleted_count + legacy_deleted_count
+
+    database.log_security_event(
+        "CHANNEL_PRUNE",
+        user_id=getattr(interaction.user, "id", 0),
+        username=str(interaction.user),
+        details=(
+            f"channel=#{getattr(channel, 'name', channel.id)} ({channel.id}) "
+            f"requested={amount} deleted={total_deleted} (bulk={bulk_deleted_count}, legacy={legacy_deleted_count}) "
+            f"skipped_pinned={skipped_pinned} skipped_sticky={skipped_sticky} "
+            f"user={target_user_id} contains={contains!r} type={target_type} "
+            f"until_message_id={until_message_id} include_pinned={include_pinned}"
+        ),
+    )
+
+    filter_summary = _format_prune_filter_summary(user, contains, target_type, until_message_id, include_pinned)
+    embed = discord.Embed(
+        title="🧹 Channel Prune Complete",
+        description=f"Cleaned up **{total_deleted}** message(s) in {channel.mention if hasattr(channel, 'mention') else f'#{channel.id}'}.",
+        color=0x2ecc71 if total_deleted > 0 else 0x95a5a6,
+    )
+    embed.add_field(
+        name="Deletion Summary",
+        value=f"• **Total Deleted**: `{total_deleted}`\n• **Fast Bulk (<14d)**: `{bulk_deleted_count}`\n• **Paced Legacy (≥14d)**: `{legacy_deleted_count}`",
+        inline=True,
+    )
+    embed.add_field(
+        name="Protected Skipped",
+        value=f"• **Pinned**: `{skipped_pinned}`\n• **LUNARIS Desks / Sticky**: `{skipped_sticky}`",
+        inline=True,
+    )
+    embed.add_field(name="Active Filters", value=filter_summary, inline=False)
+
+    if author_counts:
+        top_lines = "\n".join(f"• {lbl}: `{cnt}`" for lbl, cnt in author_counts.most_common(5))
+        if len(author_counts) > 5:
+            top_lines += f"\n• *+{len(author_counts) - 5} more author(s)*"
+        embed.add_field(name="Top Deleted Authors", value=top_lines, inline=False)
+
+    embed.set_footer(text=f"Executed by {interaction.user} • Zero channel clutter (ephemeral receipt)")
+    return embed
+
+
+class PruneConfirmationView(discord.ui.View):
+    """Officer-bound 1-click confirmation gate for bulk prune amounts > 100."""
+
+    def __init__(
+        self,
+        officer_id: int,
+        amount: int,
+        user: Optional[Union[discord.Member, discord.User]] = None,
+        contains: Optional[str] = None,
+        target_type: str = "All",
+        until_message_id: Optional[int] = None,
+        include_pinned: bool = False,
+        bot_user_id: Optional[int] = None,
+    ):
+        super().__init__(timeout=60)
+        self.officer_id = officer_id
+        self.amount = amount
+        self.target_user = user
+        self.contains = contains
+        self.target_type = target_type
+        self.until_message_id = until_message_id
+        self.include_pinned = include_pinned
+        self.bot_user_id = bot_user_id
+        self.confirm_btn.label = f"Confirm Prune ({amount})"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.officer_id:
+            await interaction.response.send_message(
+                "❌ **Action Reserved**: Only the officer who ran `/prune` can confirm or cancel it.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+        self.stop()
+
+    @discord.ui.button(label="Confirm Prune", style=discord.ButtonStyle.danger, emoji="🗑️", custom_id="lunaris_prune_confirm")
+    async def confirm_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        for item in self.children:
+            item.disabled = True
+        if not interaction.response.is_done():
+            await interaction.response.edit_message(content="⏳ Pruning matching messages...", embed=None, view=self)
+        else:
+            await interaction.edit_original_response(content="⏳ Pruning matching messages...", embed=None, view=self)
+
+        result_embed = await execute_channel_prune(
+            interaction=interaction,
+            amount=self.amount,
+            user=self.target_user,
+            contains=self.contains,
+            target_type=self.target_type,
+            until_message_id=self.until_message_id,
+            include_pinned=self.include_pinned,
+            bot_user_id=self.bot_user_id,
+        )
+        self.stop()
+        await interaction.edit_original_response(content=None, embed=result_embed, view=self)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, emoji="↩️", custom_id="lunaris_prune_cancel")
+    async def cancel_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        for item in self.children:
+            item.disabled = True
+        self.stop()
+        if not interaction.response.is_done():
+            await interaction.response.edit_message(content="↩️ Prune cancelled. Zero messages deleted.", embed=None, view=self)
+        else:
+            await interaction.edit_original_response(content="↩️ Prune cancelled. Zero messages deleted.", embed=None, view=self)
+
+
 class ProfileCog(commands.Cog):
     STAT_CHECK_CHANNEL_ID = getattr(config, "BOT_CHANNEL_ID", 1562141810204082348)
 
@@ -4843,6 +5275,116 @@ class ProfileCog(commands.Cog):
         view = MemberPortalDeskView()
         await interaction.channel.send(embed=embed, view=view)
         await interaction.response.send_message("✅ Posted Member Portal Desk to this channel!", ephemeral=True)
+
+    @app_commands.command(
+        name="prune",
+        description="Officer: Bulk-delete channel messages with smart filters & sticky desk protection"
+    )
+    @app_commands.describe(
+        amount="Number of matching messages to delete (1–500, default: 100)",
+        user="Only delete messages sent by this user",
+        contains="Only delete messages containing this text (case-insensitive)",
+        target_type="Filter which message types to delete (default: All)",
+        until_message_id="Stop before this message ID or link (keeps it and older messages)",
+        include_pinned="Also delete pinned messages (default: False — protected)"
+    )
+    async def prune_command(
+        self,
+        interaction: discord.Interaction,
+        amount: app_commands.Range[int, 1, 500] = 100,
+        user: Optional[discord.User] = None,
+        contains: Optional[str] = None,
+        target_type: Literal["All", "Bots Only", "Humans Only", "Images & Attachments", "Links Only"] = "All",
+        until_message_id: Optional[str] = None,
+        include_pinned: bool = False,
+    ):
+        if not is_officer(interaction.user):
+            database.log_security_event(
+                "PRUNE_UNAUTHORIZED",
+                user_id=getattr(interaction.user, "id", 0),
+                username=str(interaction.user),
+                details=f"Unauthorized /prune attempt in channel={getattr(interaction, 'channel_id', None)} requested={amount}",
+            )
+            await interaction.response.send_message(
+                "❌ **Access Denied**: Officer privileges required to use `/prune`.",
+                ephemeral=True,
+            )
+            return
+
+        channel = getattr(interaction, "channel", None)
+        if not interaction.guild or not channel or not hasattr(channel, "history"):
+            await interaction.response.send_message(
+                "❌ `/prune` can only be used inside a server text channel or thread.",
+                ephemeral=True,
+            )
+            return
+
+        bot_member = getattr(interaction.guild, "me", None)
+        if hasattr(channel, "permissions_for") and bot_member is not None:
+            perms = channel.permissions_for(bot_member)
+            if not getattr(perms, "manage_messages", False) or not getattr(perms, "read_message_history", False):
+                await interaction.response.send_message(
+                    "❌ **Missing Bot Permissions**: I need both **Manage Messages** and **Read Message History** in this channel to run `/prune`.",
+                    ephemeral=True,
+                )
+                return
+
+        parsed_until_id: Optional[int] = None
+        if until_message_id and until_message_id.strip():
+            parsed_until_id = _parse_discord_message_id(until_message_id)
+            if parsed_until_id is None:
+                await interaction.response.send_message(
+                    "❌ **Invalid `until_message_id`**: Provide a valid Discord message ID or message link.",
+                    ephemeral=True,
+                )
+                return
+
+        bot_uid = getattr(getattr(self.bot, "user", None), "id", None)
+        normalized_type = target_type or "All"
+
+        if amount > 100:
+            filter_summary = _format_prune_filter_summary(
+                user=user,
+                contains=contains,
+                target_type=normalized_type,
+                until_message_id=parsed_until_id,
+                include_pinned=include_pinned,
+            )
+            warn_embed = discord.Embed(
+                title=f"⚠️ Confirm Large Channel Prune (Up to {amount} Messages)",
+                description=(
+                    f"You are about to delete up to **{amount}** matching message(s) in {channel.mention if hasattr(channel, 'mention') else f'#{channel.id}'}.\n\n"
+                    f"• **Filters**: {filter_summary}\n"
+                    f"• Active LUNARIS sticky desks, panels, and pending review cards are **always preserved**.\n\n"
+                    f"Click **Confirm Prune** below within 60 seconds to proceed."
+                ),
+                color=0xf39c12,
+            )
+            confirm_view = PruneConfirmationView(
+                officer_id=interaction.user.id,
+                amount=amount,
+                user=user,
+                contains=contains,
+                target_type=normalized_type,
+                until_message_id=parsed_until_id,
+                include_pinned=include_pinned,
+                bot_user_id=bot_uid,
+            )
+            await interaction.response.send_message(embed=warn_embed, view=confirm_view, ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        result_embed = await execute_channel_prune(
+            interaction=interaction,
+            amount=amount,
+            user=user,
+            contains=contains,
+            target_type=normalized_type,
+            until_message_id=parsed_until_id,
+            include_pinned=include_pinned,
+            bot_user_id=bot_uid,
+        )
+        await interaction.followup.send(embed=result_embed, ephemeral=True)
 
     @app_commands.command(
         name="profile",

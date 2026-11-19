@@ -28,18 +28,18 @@ def test_command_tree_structure_and_permissions():
 
             commands_by_name = {cmd.name: cmd for cmd in bot.tree.get_commands()}
 
-            # 1. Assert exactly 14 root slash commands exist (Census retired)
-            assert len(commands_by_name) == 14, f"Expected 14 root commands, got {len(commands_by_name)}: {list(commands_by_name.keys())}"
+            # 1. Assert exactly 15 root slash commands exist (Census retired, /prune added)
+            assert len(commands_by_name) == 15, f"Expected 15 root commands, got {len(commands_by_name)}: {list(commands_by_name.keys())}"
 
             # 2. Assert specific root command names
-            expected_roots = {"admin", "attendance", "auction", "help", "lineup", "move", "portal", "profile", "rank", "rmove", "roster", "setup-portal-desk", "vc", "voice"}
+            expected_roots = {"admin", "attendance", "auction", "help", "lineup", "move", "portal", "profile", "prune", "rank", "rmove", "roster", "setup-portal-desk", "vc", "voice"}
             assert set(commands_by_name.keys()) == expected_roots
             assert "census" not in commands_by_name
             assert "pvp5v5_team_controls" not in commands_by_name
             assert "pvp5v5_sync" not in commands_by_name
 
             # 3. Assert commands with runtime RBAC have default_permissions is None
-            for cmd_name in ["vc", "move", "rmove", "attendance", "voice", "setup-portal-desk", "auction"]:
+            for cmd_name in ["vc", "move", "rmove", "attendance", "voice", "setup-portal-desk", "prune", "auction"]:
                 cmd = commands_by_name[cmd_name]
                 assert cmd.default_permissions is None, f"/{cmd_name} should have default_permissions is None for runtime channel-scoped RBAC"
 
