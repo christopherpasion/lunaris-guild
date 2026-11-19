@@ -664,7 +664,7 @@ class TestExistingMemberApprovalSafeguard(unittest.IsolatedAsyncioTestCase):
             self.assertIn("cancelled", mock_interaction.followup.send.call_args[0][0])
 
     async def test_confirmation_view_timeout_releases_claim(self):
-        """Timing out releases the claim back to pending."""
+        """Timing out releases the claim back to pending, and suppresses release log when already finalized."""
         confirm_view = lo.ExistingMemberConfirmationView(
             parent_review_msg=self.parent_msg,
             app_id=317,
@@ -678,9 +678,15 @@ class TestExistingMemberApprovalSafeguard(unittest.IsolatedAsyncioTestCase):
             officer_id=self.officer.id
         )
 
-        with patch("database.release_application_claim") as mock_release:
+        with patch("database.release_application_claim", return_value=True) as mock_release:
             await confirm_view.on_timeout()
             mock_release.assert_called_once_with(317, reviewer_id=self.officer.id, claim_token="token-timeout-222")
+
+        with patch("database.release_application_claim", return_value=False) as mock_release_noop, \
+             patch.object(lo.logger, "info") as mock_info:
+            await confirm_view.on_timeout()
+            mock_release_noop.assert_called_once_with(317, reviewer_id=self.officer.id, claim_token="token-timeout-222")
+            mock_info.assert_not_called()
 
     async def test_confirmation_view_access_denied_for_non_officer(self):
         """Verifies unauthorized non-officer cannot interact with confirmation view."""
@@ -767,12 +773,24 @@ class TestExistingMemberApprovalSafeguard(unittest.IsolatedAsyncioTestCase):
             "reviewer_id": self.officer.id,
         }
 
+        call_sequence = []
+
+        def record_set_setting(key, val):
+            call_sequence.append(("set_setting", key, val))
+
+        async def record_assign_roles(**kwargs):
+            call_sequence.append(("assign_applicant_roles", kwargs.get("ign")))
+            return ["Member - RONW", "High Wizard"]
+
         with patch("cogs.lunaris_onboarding.is_recruiter_or_officer", return_value=True), \
              patch("database.get_application_by_id", return_value=app_in_db), \
              patch("services.supabase_service.get_member_by_discord_id", return_value=None), \
              patch("cogs.lunaris_onboarding.link_existing_member_discord_id_sql", return_value={"success": True, "member_id": "287faf97-6b76-437d-8725-6249962f16dd", "previous_discord_id": "1082889557600632913", "reactivated": True}) as mock_link, \
+             patch("database.set_setting", side_effect=record_set_setting) as mock_set_setting, \
+             patch("services.supabase_service.assign_roster_slot_sql", return_value={"success": True, "slot_number": 77, "sheet_row": 78}) as mock_assign_slot, \
+             patch("services.roster_reconciliation.trigger_roster_sync_event", new_callable=AsyncMock) as mock_sync_event, \
              patch("database.execute_query"), \
-             patch("cogs.lunaris_onboarding.assign_applicant_roles", new_callable=AsyncMock, return_value=["Member - RONW", "High Wizard"]), \
+             patch("cogs.lunaris_onboarding.assign_applicant_roles", side_effect=record_assign_roles), \
              patch("database.finalize_application_approval", return_value=True) as mock_finalize, \
              patch("cogs.lunaris_onboarding.notify_recruit_via_dm_or_channel", new_callable=AsyncMock, return_value={"dm_sent": True}):
 
@@ -786,7 +804,24 @@ class TestExistingMemberApprovalSafeguard(unittest.IsolatedAsyncioTestCase):
                 allow_rebind=True,
                 reactivate_status="Active",
             )
+            mock_set_setting.assert_called_once_with("user_ign_map_1552618751713878090", "Heiz666")
+            mock_assign_slot.assert_called_once_with(
+                "0ffee6ae-2ae3-49bf-a826-bd6844e04cf0",
+                "287faf97-6b76-437d-8725-6249962f16dd",
+            )
+            self.assertEqual(
+                call_sequence,
+                [
+                    ("set_setting", "user_ign_map_1552618751713878090", "Heiz666"),
+                    ("assign_applicant_roles", "Heiz666"),
+                ],
+            )
             mock_finalize.assert_called_once()
+            mock_sync_event.assert_called_once_with(
+                "existing_member_linked",
+                {"ign": "Heiz666", "member_id": "287faf97-6b76-437d-8725-6249962f16dd"},
+            )
+            self.assertTrue(confirm_view.is_finished())
             self.assertIn("Identity Confirmed & Linked", mock_interaction.followup.send.call_args[0][0])
 
 if __name__ == "__main__":

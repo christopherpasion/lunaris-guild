@@ -768,3 +768,101 @@ def test_44_spade_guarded_pre_clearance_assertion_fails_closed_on_mismatch():
         assert mock_confirm.call_count == 0
 
 
+def test_45_assign_pending_member_slot_hydrates_full_stats_and_build_type():
+    """Verify assign_pending_member_slot hydrates approved combat stats and build_type in db_write_payload."""
+    reactivated_id = "287faf97-6b76-437d-8725-6249962f16dd"
+    mock_active = [
+        {"id": f"uuid-{i}", "ign": f"Member{i}", "class": "High Wizard", "previous_igns": []}
+        for i in range(1, 148)
+        if i != 77
+    ]
+    mock_active.append({
+        "id": reactivated_id,
+        "ign": "Heiz666",
+        "class": "High Wizard",
+        "role": "DPS",
+        "build_type": "LOV / SG",
+        "has_ultimate": False,
+        "previous_igns": ["Heiz"],
+    })
+    mock_db = build_mock_db_rows(count=147)
+    mock_db[76] = ["", "", "", "", "", "", ""] + [""] * 27  # Row 78 vacant
+
+    approved_map = {
+        reactivated_id: {
+            "stats": {
+                "hp": 125856,
+                "patk": 790,
+                "matk": 4344,
+                "defense": 753,
+                "magicDefense": 471,
+                "title": "Pathfinder IV",
+                "gearRating": 72016,
+            }
+        }
+    }
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", True), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 147, "is_full": False}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value=approved_map), \
+         patch("services.supabase_service.get_approved_member_stats", return_value=approved_map[reactivated_id]), \
+         patch("services.supabase_service.get_roster_slots_map", return_value={77: {"slot_number": 77, "sheet_row": 78, "slot_state": "AVAILABLE", "member_id": None}}), \
+         patch("services.supabase_service.get_pending_archive_slots", return_value=[]), \
+         patch("services.supabase_service.get_pending_guild_imports", return_value=[]), \
+         patch("services.supabase_service.get_members_pending_slot_assignment", return_value=[
+             {"id": reactivated_id, "ign": "Heiz666", "class": "High Wizard", "role": "DPS"}
+         ]), \
+         patch("services.supabase_service.assign_roster_slot_sql", return_value={"success": True, "slot_number": 77, "sheet_row": 78}), \
+         patch("services.roster_reconciliation.insert_new_member_attendance_row", return_value=89), \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.side_effect = lambda rng=None: [["Heiz666"]] if rng == "A78:A78" else mock_db
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(return_value=ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        assert res["success"] is True
+        assert ws.batch_update.call_count >= 1
+        sent_updates = {
+            entry["range"]: entry["values"]
+            for call in ws.batch_update.call_args_list
+            for entry in call[0][0]
+        }
+        assert sent_updates["A78:G78"] == [["Heiz666", "High Wizard", "72016", "", "", "", "DPS"]]
+        assert sent_updates["D78"] == [["LOV / SG"]]
+        assert sent_updates["E78"] == [["Pathfinder IV"]]
+        assert sent_updates["H78"] == [[125856]]
+        assert sent_updates["J78"] == [[4344]]
+
+
+def test_46_sync_role_members_to_tab_expands_pending_summary_past_row_150():
+    """Verify Mapping!H1:I{end_row} dynamically expands beyond row 150 instead of throwing HTTP 400."""
+    ws = MagicMock()
+    ws.row_count = 150
+    existing_rows = [["Discord ID", "Server Discord Name", "IGN of the Game", "Class / Role", "Status", "Last Updated"]]
+    for i in range(152):
+        existing_rows.append([str(1000 + i), f"User{i}", "Pending", "N/A", "Pending", "2026-11-19 00:00:00"])
+    ws.get_all_values.side_effect = [existing_rows, existing_rows]
+
+    sh = MagicMock()
+    sh.worksheet.return_value = ws
+    client = MagicMock()
+    client.open_by_key.return_value = sh
+
+    with patch("config.GOOGLE_SHEET_ID", "sheet-123"), \
+         patch("services.sheets.get_gspread_client", return_value=client):
+        res = sheets.sync_role_members_to_sheet("Mapping", [])
+
+    assert res["success"] is True
+    ws.add_rows.assert_called_once_with(4)
+    update_kwargs = ws.update.call_args[1]
+    assert update_kwargs["range_name"] == "H1:I154"
+    assert len(update_kwargs["values"]) == 154
+
+

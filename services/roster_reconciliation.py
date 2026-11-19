@@ -117,6 +117,74 @@ def are_gear_scores_equal(sheet_val: Any, sql_val: Any) -> bool:
     except (InvalidOperation, TypeError, ValueError):
         return False
 
+
+def _build_member_extra_stat_updates(
+    mem_id: Optional[str],
+    target_row: int,
+    approved_stats_map: Optional[Dict[str, Any]],
+    active_sql_members: List[Dict[str, Any]],
+    sheet_rows: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Build full approved stat, build_type, ultimate, and card cell updates for a DB row."""
+    if not mem_id or not hasattr(sheets, "_build_member_stats_cell_updates"):
+        return []
+    st_record = (
+        approved_stats_map.get(mem_id)
+        if approved_stats_map is not None
+        else (
+            supabase_service.get_approved_member_stats(mem_id)
+            if hasattr(supabase_service, "get_approved_member_stats")
+            else None
+        )
+    )
+    st_dict = (st_record or {}).get("stats") or {}
+    extra_updates = [
+        u
+        for u in sheets._build_member_stats_cell_updates(st_dict, target_row)
+        if u.get("range") not in {f"B{target_row}", f"C{target_row}"}
+    ]
+    sql_m = next((m for m in (active_sql_members or []) if m.get("id") == mem_id), None)
+    if isinstance(sql_m, dict):
+        build_val = str(sql_m.get("build_type") or "").strip()
+        if build_val and not any(u.get("range") == f"D{target_row}" for u in extra_updates):
+            extra_updates.append({
+                "range": f"D{target_row}",
+                "values": [[sheets.sanitize_sheet_cell_text(build_val)]],
+            })
+        if sql_m.get("has_ultimate") is not None:
+            extra_updates.append({
+                "range": f"AC{target_row}",
+                "values": [[bool(sql_m.get("has_ultimate"))]],
+            })
+        if sql_m.get("has_hydra") or sql_m.get("has_skel_worker"):
+            raw_full = (
+                sheet_rows[target_row - 2].get("full_row", [])
+                if sheet_rows and 0 <= target_row - 2 < len(sheet_rows)
+                else []
+            )
+            existing_cards = [
+                str(c).strip()
+                for c in raw_full[30:34]
+                if str(c).strip() and str(c).strip().upper() != "FALSE"
+            ]
+            cards_updated = False
+            if sql_m.get("has_hydra") and not any("hydra" in c.lower() for c in existing_cards):
+                existing_cards.append("Hydra")
+                cards_updated = True
+            if sql_m.get("has_skel_worker") and not any(
+                "skeleton" in c.lower() or "skel" in c.lower() for c in existing_cards
+            ):
+                existing_cards.append("Skeleton Worker")
+                cards_updated = True
+            if cards_updated:
+                padded_cards = (existing_cards + ["", "", "", ""])[:4]
+                extra_updates.append({
+                    "range": f"AE{target_row}:AH{target_row}",
+                    "values": [padded_cards],
+                })
+    return extra_updates
+
+
 # In-memory telemetry cache
 _LAST_RECONCILIATION_TELEMETRY: Dict[str, Any] = {
     "timestamp": None,
@@ -969,6 +1037,11 @@ class RosterReconciler:
                                     {"range": f"Z{target_row}:AB{target_row}", "values": [["", "", ""]]},
                                     {"range": f"AC{target_row}:AH{target_row}", "values": [[False, "", "", "", "", ""]]},
                                 ]
+                                extra_updates = _build_member_extra_stat_updates(
+                                    mem_id, target_row, approved_stats_map, active_sql_members, sheet_rows
+                                )
+                                if extra_updates:
+                                    db_write_payload.extend(extra_updates)
                                 pace_sheets_api_call(db_ws.batch_update, db_write_payload, value_input_option="USER_ENTERED")
 
                             # Write Attendance tab (insert on confirmed free row with standard formulas; fails closed)
@@ -1047,6 +1120,11 @@ class RosterReconciler:
                                 {"range": f"Z{target_row}:AB{target_row}", "values": [["", "", ""]]},
                                 {"range": f"AC{target_row}:AH{target_row}", "values": [[False, "", "", "", "", ""]]},
                             ]
+                            extra_updates = _build_member_extra_stat_updates(
+                                mem_id, target_row, approved_stats_map, active_sql_members, sheet_rows
+                            )
+                            if extra_updates:
+                                db_write_payload.extend(extra_updates)
                             pace_sheets_api_call(db_ws.batch_update, db_write_payload, value_input_option="USER_ENTERED")
 
                             # Write Attendance tab (insert on confirmed free row with standard formulas; fails closed)
@@ -1137,63 +1215,15 @@ class RosterReconciler:
 
                             # Also synchronize full approved stats payload, build_type, ultimate, and card flags
                             mem_id = act.get("member_id")
-                            if mem_id and hasattr(sheets, "_build_member_stats_cell_updates"):
-                                st_record = (
-                                    approved_stats_map.get(mem_id)
-                                    if approved_stats_map is not None
-                                    else supabase_service.get_approved_member_stats(mem_id)
+                            extra_updates = _build_member_extra_stat_updates(
+                                mem_id, target_row, approved_stats_map, active_sql_members, sheet_rows
+                            )
+                            if extra_updates:
+                                pace_sheets_api_call(
+                                    db_ws.batch_update,
+                                    extra_updates,
+                                    value_input_option="USER_ENTERED",
                                 )
-                                st_dict = (st_record or {}).get("stats") or {}
-                                extra_updates = [
-                                    u
-                                    for u in sheets._build_member_stats_cell_updates(st_dict, target_row)
-                                    if u.get("range") not in {f"B{target_row}", f"C{target_row}"}
-                                ]
-                                sql_m = next((m for m in active_sql_members if m.get("id") == mem_id), None)
-                                if isinstance(sql_m, dict):
-                                    build_val = str(sql_m.get("build_type") or "").strip()
-                                    if build_val and not any(u.get("range") == f"D{target_row}" for u in extra_updates):
-                                        extra_updates.append({
-                                            "range": f"D{target_row}",
-                                            "values": [[sheets.sanitize_sheet_cell_text(build_val)]],
-                                        })
-                                    if sql_m.get("has_ultimate") is not None:
-                                        extra_updates.append({
-                                            "range": f"AC{target_row}",
-                                            "values": [[bool(sql_m.get("has_ultimate"))]],
-                                        })
-                                    if sql_m.get("has_hydra") or sql_m.get("has_skel_worker"):
-                                        raw_full = (
-                                            sheet_rows[target_row - 2].get("full_row", [])
-                                            if 0 <= target_row - 2 < len(sheet_rows)
-                                            else []
-                                        )
-                                        existing_cards = [
-                                            str(c).strip()
-                                            for c in raw_full[30:34]
-                                            if str(c).strip() and str(c).strip().upper() != "FALSE"
-                                        ]
-                                        cards_updated = False
-                                        if sql_m.get("has_hydra") and not any("hydra" in c.lower() for c in existing_cards):
-                                            existing_cards.append("Hydra")
-                                            cards_updated = True
-                                        if sql_m.get("has_skel_worker") and not any(
-                                            "skeleton" in c.lower() or "skel" in c.lower() for c in existing_cards
-                                        ):
-                                            existing_cards.append("Skeleton Worker")
-                                            cards_updated = True
-                                        if cards_updated:
-                                            padded_cards = (existing_cards + ["", "", "", ""])[:4]
-                                            extra_updates.append({
-                                                "range": f"AE{target_row}:AH{target_row}",
-                                                "values": [padded_cards],
-                                            })
-                                if extra_updates:
-                                    pace_sheets_api_call(
-                                        db_ws.batch_update,
-                                        extra_updates,
-                                        value_input_option="USER_ENTERED",
-                                    )
                             changes_applied += 1
                             logger.info(f"Successfully updated approved stats for row {target_row} ({act['ign']}): {diffs}")
 

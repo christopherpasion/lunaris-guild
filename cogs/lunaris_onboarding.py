@@ -1080,8 +1080,11 @@ class ExistingMemberConfirmationView(discord.ui.View):
         """Release the review claim back to pending on timeout."""
         if self.claim_token and self.officer_id:
             try:
-                database.release_application_claim(self.app_id, reviewer_id=self.officer_id, claim_token=self.claim_token)
-                logger.info(f"Released application claim on timeout for app #{self.app_id}")
+                released = database.release_application_claim(
+                    self.app_id, reviewer_id=self.officer_id, claim_token=self.claim_token
+                )
+                if released:
+                    logger.info(f"Released application claim on timeout for app #{self.app_id}")
             except Exception as e:
                 logger.warning(f"Failed to release claim on timeout for app #{self.app_id}: {e}")
 
@@ -1168,6 +1171,28 @@ class ExistingMemberConfirmationView(discord.ui.View):
                 ephemeral=True
             )
             return
+
+        target_ign_for_map = str(self.existing_member.get("ign") or self.ign).strip()
+        if applicant_did.isdigit() and target_ign_for_map:
+            try:
+                database.set_setting(f"user_ign_map_{applicant_did}", target_ign_for_map)
+            except Exception as map_err:
+                logger.debug(f"Non-fatal user_ign_map setting warning for {applicant_did}: {map_err}")
+
+        if needs_reactivate or self.existing_member.get("slot_number") is None:
+            try:
+                from services.supabase_service import assign_roster_slot_sql
+                slot_res = assign_roster_slot_sql(
+                    self.existing_member.get("guild_id"),
+                    str(self.existing_member["id"]),
+                )
+                if isinstance(slot_res, dict) and slot_res.get("success"):
+                    if slot_res.get("slot_number") is not None:
+                        self.existing_member["slot_number"] = slot_res.get("slot_number")
+                    if slot_res.get("sheet_row") is not None:
+                        self.existing_member["db_row"] = slot_res.get("sheet_row")
+            except Exception as slot_err:
+                logger.warning(f"Non-fatal slot allocation warning for '{target_ign_for_map}': {slot_err}")
 
         # If rebinding from an old Discord ID, migrate local SQLite caches & deprovision old Discord account roles if still in server
         if needs_rebind and existing_did_clean.isdigit() and applicant_did.isdigit():
@@ -1269,6 +1294,17 @@ class ExistingMemberConfirmationView(discord.ui.View):
             )
             return
 
+        try:
+            from services.roster_reconciliation import trigger_roster_sync_event
+            asyncio.create_task(
+                trigger_roster_sync_event(
+                    "existing_member_linked",
+                    {"ign": target_ign, "member_id": str(self.existing_member["id"])},
+                )
+            )
+        except Exception as e_ev:
+            logger.debug(f"Could not trigger event-driven roster sync: {e_ev}")
+
         # 6. Notify recruit via DM or channel
         dm_result = await notify_recruit_via_dm_or_channel(
             guild=interaction.guild,
@@ -1326,6 +1362,7 @@ class ExistingMemberConfirmationView(discord.ui.View):
         except Exception:
             pass
 
+        self.stop()
         await interaction.followup.send(
             f"✅ **Identity Confirmed & Linked**: Successfully linked Discord account {self.applicant_member.mention} to existing member **{target_ign}** (UUID: `{self.existing_member['id']}`).\n"
             f"• Roster Slot: {slot_info}\n"
@@ -1349,6 +1386,7 @@ class ExistingMemberConfirmationView(discord.ui.View):
         except Exception:
             pass
 
+        self.stop()
         await interaction.followup.send(
             f"⛔ **Duplicate Creation Blocked**: Applicant {self.applicant_member.mention} entered IGN '**{self.ign}**', which matches existing member record `{self.existing_member['id']}`, but was designated as a **different player**.\n\n"
             f"Application #{self.app_id} remains in **Pending** status for manual review and resolution by leadership.\n"
@@ -1371,6 +1409,7 @@ class ExistingMemberConfirmationView(discord.ui.View):
         except Exception:
             pass
 
+        self.stop()
         await interaction.followup.send(
             f"↩️ Approval confirmation cancelled for application #{self.app_id}. Application remains in **Pending** status with zero changes made.",
             ephemeral=True

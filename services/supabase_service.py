@@ -2697,7 +2697,7 @@ def confirm_slot_archived_and_cleared_sql(
 
 
 def assign_roster_slot_sql(
-    guild_id: str, member_id: str, target_slot: Optional[int] = None
+    guild_id: Optional[str], member_id: str, target_slot: Optional[int] = None
 ) -> Dict[str, Any]:
     """Calls public.assign_roster_slot_atomic RPC to assign an available slot to an active member."""
     conn = None
@@ -2706,9 +2706,12 @@ def assign_roster_slot_sql(
         if not conn:
             return {"success": False, "error": "Database connection unavailable"}
         with conn.cursor() as cur:
+            resolved_guild_id = guild_id or get_guild_id(cur)
+            if not resolved_guild_id:
+                return {"success": False, "error": "Could not resolve guild ID"}
             cur.execute(
                 "SELECT public.assign_roster_slot_atomic(%s::uuid, %s::uuid, %s::integer);",
-                (guild_id, member_id, target_slot),
+                (resolved_guild_id, member_id, target_slot),
             )
             res = cur.fetchone()[0]
             conn.commit()

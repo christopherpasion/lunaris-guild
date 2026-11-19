@@ -1306,7 +1306,18 @@ def sync_role_members_to_sheet(target_tab: str, members_data: List[dict]) -> dic
             while len(pending_matrix) < 150:
                 pending_matrix.append(["", ""])
 
-            worksheet.update(values=pending_matrix, range_name="H1:I150", value_input_option="USER_ENTERED")
+            end_row = max(150, len(pending_matrix))
+            if (
+                hasattr(worksheet, "row_count")
+                and isinstance(getattr(worksheet, "row_count", None), int)
+                and worksheet.row_count < end_row
+            ):
+                try:
+                    worksheet.add_rows(end_row - worksheet.row_count)
+                except Exception:
+                    pass
+
+            worksheet.update(values=pending_matrix, range_name=f"H1:I{end_row}", value_input_option="USER_ENTERED")
         except Exception as p_err:
             logger.warning(f"Failed writing Pending Summary block: {p_err}")
 
