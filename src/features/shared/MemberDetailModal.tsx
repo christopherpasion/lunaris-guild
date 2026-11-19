@@ -71,6 +71,8 @@ export function MemberDetailModal({
   const [isEditingClass, setIsEditingClass] = useState(false);
   const [modalClass, setModalClass] = useState<ClassName>(member?.mainClass ?? "High Priest");
   const [modalBuild, setModalBuild] = useState<string>(member?.buildType ?? "");
+  const [modalDiscordId, setModalDiscordId] = useState<string>(member?.discordId ?? "");
+  const [modalDiscordName, setModalDiscordName] = useState<string>(member?.discord ?? "");
   const [isSavingClass, setIsSavingClass] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const lastMemberIdRef = React.useRef<string | null>(null);
@@ -153,6 +155,8 @@ export function MemberDetailModal({
       if (isNewMember) {
         setModalClass(member.mainClass);
         setModalBuild(member.buildType || getClassBuildType(member.mainClass));
+        setModalDiscordId(member.discordId ?? "");
+        setModalDiscordName(member.discord ?? "");
         setIsEditingClass(false);
         setIsEditingStats(false);
         setSaveError(null);
@@ -294,7 +298,9 @@ export function MemberDetailModal({
       ...member,
       mainClass: modalClass,
       buildType: modalBuild,
-      role: nextRole
+      role: nextRole,
+      discordId: modalDiscordId.trim(),
+      discord: modalDiscordName.trim()
     };
 
     try {
@@ -472,6 +478,32 @@ export function MemberDetailModal({
                   ))}
                 </select>
               </div>
+              <div>
+                <label htmlFor="member-detail-modal-discord-id" className="text-[10px] uppercase font-semibold text-slate-400 mb-1 block">Discord user ID</label>
+                <input
+                  id="member-detail-modal-discord-id"
+                  name="memberDetailModalDiscordId"
+                  type="text"
+                  autoComplete="off"
+                  placeholder="Discord user ID (5-22 digits)"
+                  value={modalDiscordId}
+                  onChange={(e) => setModalDiscordId(e.target.value)}
+                  className="w-full border border-slate-700 bg-slate-900 rounded px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:ring-1 focus:ring-blue-400"
+                />
+              </div>
+              <div>
+                <label htmlFor="member-detail-modal-discord-name" className="text-[10px] uppercase font-semibold text-slate-400 mb-1 block">Discord Handle (Optional)</label>
+                <input
+                  id="member-detail-modal-discord-name"
+                  name="memberDetailModalDiscordName"
+                  type="text"
+                  autoComplete="off"
+                  placeholder="e.g. player_handle"
+                  value={modalDiscordName}
+                  onChange={(e) => setModalDiscordName(e.target.value)}
+                  className="w-full border border-slate-700 bg-slate-900 rounded px-2.5 py-1.5 text-xs text-slate-100 focus:ring-1 focus:ring-blue-400"
+                />
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <button
@@ -487,7 +519,7 @@ export function MemberDetailModal({
                 onClick={handleSaveClassTuning}
                 className="inline-flex items-center gap-1.5 rounded border border-blue-500 bg-blue-600 px-3 py-1 text-xs font-semibold text-white shadow hover:bg-blue-500 active:scale-95 disabled:opacity-50"
               >
-                {isSavingClass ? "Saving..." : "Save Class & Build"}
+                {isSavingClass ? "Saving..." : "Save Changes"}
               </button>
             </div>
           </div>
@@ -761,6 +793,11 @@ export function MemberDetailModal({
             <div className="rounded border border-slate-800 bg-slate-900/60 p-2.5">
               <div className="text-[10px] uppercase font-semibold text-slate-400">Discord</div>
               <div className="mt-1 font-semibold text-slate-200 truncate">@{member.discord || member.ign}</div>
+              {member.discordId ? (
+                <div className="mt-0.5 text-[10px] font-mono text-slate-400 truncate" title="Discord user ID">
+                  {member.discordId}
+                </div>
+              ) : null}
             </div>
             <div className="rounded border border-slate-800 bg-slate-900/60 p-2.5">
               <div className="text-[10px] uppercase font-semibold text-slate-400">Reliability</div>

@@ -1231,15 +1231,20 @@ export function MembersView({
     const res = await persistMemberChanges(updated, {
       mainClass: updated.mainClass,
       buildType: updated.buildType,
-      role: updated.role
+      role: updated.role,
+      discordId: updated.discordId,
+      discord: updated.discord
     });
     if (res.success) {
       const canonical = res.member ? { ...updated, ...res.member } : updated;
       updateMember(updated.id, () => canonical);
       setSelectedDetailMember(canonical);
+      const discordChanged = prevMember && prevMember.discordId !== canonical.discordId;
       setFeedbackToast({
         id: `toast-${Date.now()}`,
-        message: `Updated ${updated.ign} to ${updated.mainClass} (${updated.buildType})`,
+        message: discordChanged
+          ? `Updated ${updated.ign} (${updated.mainClass} • Discord link updated)`
+          : `Updated ${updated.ign} to ${updated.mainClass} (${updated.buildType})`,
         type: "success"
       });
     } else {
@@ -1918,7 +1923,7 @@ export function MembersView({
                         />
                       </div>
                       <div>
-                        <label htmlFor={`member-card-discord-${member.id}`} className="text-[10px] text-slate-400 uppercase font-semibold">Discord ID</label>
+                        <label htmlFor={`member-card-discord-${member.id}`} className="text-[10px] text-slate-400 uppercase font-semibold">Discord user ID</label>
                         <input
                           id={`member-card-discord-${member.id}`}
                           name={`memberCardDiscord_${member.id}`}
@@ -1927,6 +1932,19 @@ export function MembersView({
                           value={getMemberDraftValue(member, "discordId") ?? ""}
                           onChange={(event) => updateMemberDraft(member.id, { discordId: event.target.value })}
                           placeholder="Discord user ID"
+                          className="w-full border border-slate-700 bg-slate-900 px-2 py-1 text-sm text-slate-100 rounded focus:border-blue-500 focus:outline-none"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label htmlFor={`member-card-discord-name-${member.id}`} className="text-[10px] text-slate-400 uppercase font-semibold">Discord Handle (Optional)</label>
+                        <input
+                          id={`member-card-discord-name-${member.id}`}
+                          name={`memberCardDiscordName_${member.id}`}
+                          type="text"
+                          autoComplete="off"
+                          value={getMemberDraftValue(member, "discord") ?? ""}
+                          onChange={(event) => updateMemberDraft(member.id, { discord: event.target.value })}
+                          placeholder="e.g. player_handle"
                           className="w-full border border-slate-700 bg-slate-900 px-2 py-1 text-sm text-slate-100 rounded focus:border-blue-500 focus:outline-none"
                         />
                       </div>
@@ -2238,19 +2256,43 @@ export function MembersView({
                   <tr key={member.id} className="group hover:bg-slate-900/55 transition-colors">
                     <td className="sticky left-0 z-20 bg-slate-950 group-hover:bg-slate-900 px-3 py-3 shadow-[4px_0_12px_rgba(0,0,0,0.5)] border-r border-b border-slate-800/80 transition-colors">
                       {isEditing ? (
-                        <input
-                          id={`member-row-ign-${member.id}`}
-                          name={`memberRowIgn_${member.id}`}
-                          aria-label={`Edit IGN for ${member.ign}`}
-                          type="text"
-                          autoComplete="off"
-                          value={getMemberDraftValue(member, "ign")}
-                          onChange={(event) => updateMemberDraft(member.id, { ign: event.target.value })}
-                          className={cx(
-                            "w-full min-w-[140px] border border-slate-700 bg-slate-950 px-2 py-1 text-sm",
-                            classNameTextStyles[getMemberDraftValue(member, "mainClass")]
-                          )}
-                        />
+                        <div className="space-y-1.5 min-w-[175px]">
+                          <input
+                            id={`member-row-ign-${member.id}`}
+                            name={`memberRowIgn_${member.id}`}
+                            aria-label={`Edit IGN for ${member.ign}`}
+                            type="text"
+                            autoComplete="off"
+                            value={getMemberDraftValue(member, "ign")}
+                            onChange={(event) => updateMemberDraft(member.id, { ign: event.target.value })}
+                            className={cx(
+                              "w-full border border-slate-700 bg-slate-950 px-2 py-1 text-sm",
+                              classNameTextStyles[getMemberDraftValue(member, "mainClass")]
+                            )}
+                          />
+                          <input
+                            id={`member-row-discord-id-${member.id}`}
+                            name={`memberRowDiscordId_${member.id}`}
+                            aria-label={`Edit Discord user ID for ${member.ign}`}
+                            type="text"
+                            autoComplete="off"
+                            placeholder="Discord user ID"
+                            value={getMemberDraftValue(member, "discordId") ?? ""}
+                            onChange={(event) => updateMemberDraft(member.id, { discordId: event.target.value })}
+                            className="w-full border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-slate-200 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                          />
+                          <input
+                            id={`member-row-discord-name-${member.id}`}
+                            name={`memberRowDiscordName_${member.id}`}
+                            aria-label={`Edit Discord handle for ${member.ign}`}
+                            type="text"
+                            autoComplete="off"
+                            placeholder="Discord handle (optional)"
+                            value={getMemberDraftValue(member, "discord") ?? ""}
+                            onChange={(event) => updateMemberDraft(member.id, { discord: event.target.value })}
+                            className="w-full border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-300 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                          />
+                        </div>
                       ) : (
                         <div className="flex flex-col items-start leading-tight">
                           <button
@@ -2269,6 +2311,19 @@ export function MembersView({
                             <span className="text-[10px] font-mono text-slate-400/80 tracking-tight" title={`Former names: ${member.previousIgns.join(", ")}`}>
                               ex: {member.previousIgns[member.previousIgns.length - 1]}
                             </span>
+                          )}
+                          {member.discordId ? (
+                            <span className="mt-0.5 text-[10px] font-mono text-slate-500 truncate max-w-[175px]" title={`Discord user ID: ${member.discordId}`}>
+                              {member.discord ? `@${member.discord}` : member.discordId}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => startEditingMember(member)}
+                              className="mt-0.5 text-[10px] font-semibold text-amber-400 hover:underline"
+                            >
+                              ⚠️ Link Discord ID
+                            </button>
                           )}
                         </div>
                       )}

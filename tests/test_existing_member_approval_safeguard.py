@@ -212,6 +212,39 @@ class TestExistingMemberApprovalSafeguard(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(res["success"])
             self.assertIn("already linked to member 'Ganzo'", res["error"])
 
+    def test_link_member_allow_rebind_and_reactivate_success(self):
+        """
+        Explicit officer rebind (allow_rebind=True, reactivate_status='Active') migrates an
+        Inactive member (Heiz666) from their old Discord ID to their new Discord ID,
+        reactivates status, and cascades to active auction_requests & calamity_zone_queue.
+        """
+        mock_cur = MagicMock()
+        mock_cur.fetchone.side_effect = [
+            None,  # Conflict check: no other member holds new discord_id
+            ("287faf97-6b76-437d-8725-6249962f16dd", "Heiz666", "1082889557600632913", "Inactive"),
+            ("287faf97-6b76-437d-8725-6249962f16dd", "Heiz666", "1552618751713878090", "rzieh", "High Wizard", "DPS"),
+        ]
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        with patch("services.supabase_service.get_pg_connection", return_value=mock_conn), \
+             patch("services.supabase_service.get_guild_id", return_value="g-1"):
+            res = supabase_service.link_existing_member_discord_id_sql(
+                member_id="287faf97-6b76-437d-8725-6249962f16dd",
+                discord_id="1552618751713878090",
+                discord_name="rzieh",
+                allow_rebind=True,
+                reactivate_status="Active",
+            )
+            self.assertTrue(res["success"])
+            self.assertEqual(res["discord_id"], "1552618751713878090")
+            self.assertEqual(res["previous_discord_id"], "1082889557600632913")
+            self.assertTrue(res["reactivated"])
+            sql_calls = [call[0][0] for call in mock_cur.execute.call_args_list]
+            self.assertTrue(any("UPDATE public.auction_requests" in sql for sql in sql_calls))
+            self.assertTrue(any("UPDATE public.calamity_zone_queue" in sql for sql in sql_calls))
+            mock_conn.commit.assert_called_once()
+
     # =========================================================================
     # 3. Discord Approve Application Handler Interception
     # =========================================================================
@@ -677,6 +710,84 @@ class TestExistingMemberApprovalSafeguard(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(allowed)
             mock_interaction.response.send_message.assert_called_once()
             self.assertIn("Access Denied", mock_interaction.response.send_message.call_args[0][0])
+
+    async def test_confirmation_view_yes_same_player_rebinds_existing_discord_id_and_reactivates(self):
+        """
+        When existing member (e.g. Heiz666) is Inactive and linked to a lost old Discord account,
+        clicking 'YES — Same Player' rebinds to the applicant's new Discord ID, reactivates Active
+        status, migrates SQLite cache, and approves Application #3 cleanly.
+        """
+        existing_heiz = {
+            "id": "287faf97-6b76-437d-8725-6249962f16dd",
+            "ign": "Heiz666",
+            "discord_id": "1082889557600632913",
+            "discord_name": "heiz5800",
+            "class": "High Wizard",
+            "role": "DPS",
+            "status": "Inactive",
+            "rank": "Member",
+            "slot_number": 77,
+            "db_row": 78,
+            "guild_id": "0ffee6ae-2ae3-49bf-a826-bd6844e04cf0",
+        }
+        new_applicant = MagicMock(spec=discord.Member)
+        new_applicant.id = 1552618751713878090
+        new_applicant.name = "rzieh"
+        new_applicant.display_name = "Heiz666"
+        new_applicant.mention = "<@1552618751713878090>"
+        new_applicant.roles = []
+
+        confirm_view = lo.ExistingMemberConfirmationView(
+            parent_review_msg=self.parent_msg,
+            app_id=3,
+            applicant_member=new_applicant,
+            game="RONW",
+            ign="Heiz666",
+            class_name="High Wizard",
+            existing_member=existing_heiz,
+            officer=self.officer,
+            claim_token="token-rebind-3",
+            officer_id=self.officer.id,
+        )
+
+        mock_interaction = MagicMock(spec=discord.Interaction)
+        mock_interaction.user = self.officer
+        mock_interaction.guild = self.mock_guild
+        self.mock_guild.get_member.return_value = None
+        mock_interaction.response.defer = AsyncMock()
+        mock_interaction.response.is_done.return_value = False
+        mock_interaction.edit_original_response = AsyncMock()
+        mock_interaction.followup.send = AsyncMock()
+
+        app_in_db = {
+            "id": 3,
+            "user_id": 1552618751713878090,
+            "status": "reviewing",
+            "claim_token": "token-rebind-3",
+            "reviewer_id": self.officer.id,
+        }
+
+        with patch("cogs.lunaris_onboarding.is_recruiter_or_officer", return_value=True), \
+             patch("database.get_application_by_id", return_value=app_in_db), \
+             patch("services.supabase_service.get_member_by_discord_id", return_value=None), \
+             patch("cogs.lunaris_onboarding.link_existing_member_discord_id_sql", return_value={"success": True, "member_id": "287faf97-6b76-437d-8725-6249962f16dd", "previous_discord_id": "1082889557600632913", "reactivated": True}) as mock_link, \
+             patch("database.execute_query"), \
+             patch("cogs.lunaris_onboarding.assign_applicant_roles", new_callable=AsyncMock, return_value=["Member - RONW", "High Wizard"]), \
+             patch("database.finalize_application_approval", return_value=True) as mock_finalize, \
+             patch("cogs.lunaris_onboarding.notify_recruit_via_dm_or_channel", new_callable=AsyncMock, return_value={"dm_sent": True}):
+
+            await confirm_view.confirm_same_btn.callback(mock_interaction)
+
+            mock_link.assert_called_once_with(
+                member_id="287faf97-6b76-437d-8725-6249962f16dd",
+                discord_id="1552618751713878090",
+                discord_name="rzieh",
+                guild_id="0ffee6ae-2ae3-49bf-a826-bd6844e04cf0",
+                allow_rebind=True,
+                reactivate_status="Active",
+            )
+            mock_finalize.assert_called_once()
+            self.assertIn("Identity Confirmed & Linked", mock_interaction.followup.send.call_args[0][0])
 
 if __name__ == "__main__":
     unittest.main()

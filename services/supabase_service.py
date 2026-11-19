@@ -2962,11 +2962,16 @@ def link_existing_member_discord_id_sql(
     member_id: str,
     discord_id: str,
     discord_name: Optional[str] = None,
-    guild_id: Optional[str] = None
+    guild_id: Optional[str] = None,
+    allow_rebind: bool = False,
+    reactivate_status: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Atomically and idempotently links an applicant's verified Discord ID to an existing member.
-    Fails closed if the member is already linked to a DIFFERENT Discord ID.
+    By default (allow_rebind=False), fails closed if the member is already linked to a
+    DIFFERENT Discord ID. When an officer explicitly confirms migration (allow_rebind=True),
+    rebinds to the new Discord ID, optionally reactivates an Inactive/Retired member to
+    Active, and cascades active auction/CZ entries to the new Discord ID.
     Preserves all existing attributes (UUID, class, role, stats, scores, slot assignment).
     """
     if not member_id or not str(member_id).strip():
@@ -3001,33 +3006,100 @@ def link_existing_member_discord_id_sql(
                     "error": f"Discord ID {clean_did} is already linked to member '{conflict_row[1]}' ({conflict_row[0]})"
                 }
 
-            # Atomic conditional update: only if unlinked OR already linked to the same discord_id
+            if not allow_rebind and not reactivate_status:
+                # Default fail-closed conditional update: only if unlinked OR already linked to the same discord_id
+                cur.execute("""
+                    UPDATE public.members
+                    SET discord_id = %s,
+                        discord_name = COALESCE(NULLIF(%s, ''), discord_name),
+                        updated_at = now()
+                    WHERE id = %s::uuid
+                      AND guild_id = %s
+                      AND (discord_id IS NULL OR discord_id = '' OR discord_id = %s)
+                    RETURNING id, ign, discord_id, discord_name, main_class, role;
+                """, (clean_did, clean_dname, clean_mid, resolved_guild_id, clean_did))
+
+                updated_row = cur.fetchone()
+                if not updated_row:
+                    cur.execute("""
+                        SELECT id, ign, discord_id FROM public.members
+                        WHERE id = %s::uuid AND guild_id = %s;
+                    """, (clean_mid, resolved_guild_id))
+                    curr_row = cur.fetchone()
+                    if not curr_row:
+                        return {"success": False, "error": f"Member record {clean_mid} not found"}
+                    existing_did = curr_row[2]
+                    return {
+                        "success": False,
+                        "error": f"Cannot link: member '{curr_row[1]}' is already linked to Discord ID {existing_did}"
+                    }
+
+                conn.commit()
+                return {
+                    "success": True,
+                    "member_id": str(updated_row[0]),
+                    "ign": str(updated_row[1]),
+                    "discord_id": str(updated_row[2]),
+                    "discord_name": str(updated_row[3]) if updated_row[3] else None,
+                    "class": str(updated_row[4]),
+                    "role": str(updated_row[5]),
+                    "error": None
+                }
+
+            # Explicit officer-confirmed rebind / reactivation path
+            cur.execute("""
+                SELECT id, ign, discord_id, status
+                FROM public.members
+                WHERE id = %s::uuid AND guild_id = %s
+                FOR UPDATE;
+            """, (clean_mid, resolved_guild_id))
+            curr_row = cur.fetchone()
+            if not curr_row:
+                return {"success": False, "error": f"Member record {clean_mid} not found"}
+
+            old_did = str(curr_row[2]).strip() if curr_row[2] else None
+            old_status = str(curr_row[3]).strip() if len(curr_row) > 3 and curr_row[3] else "Active"
+
+            if not allow_rebind and old_did and old_did != clean_did:
+                return {
+                    "success": False,
+                    "error": f"Cannot link: member '{curr_row[1]}' is already linked to Discord ID {old_did}"
+                }
+
+            should_reactivate = (
+                reactivate_status == "Active"
+                and old_status.lower() in ("inactive", "retired")
+            )
+            new_status = "Active" if should_reactivate else old_status
+
             cur.execute("""
                 UPDATE public.members
                 SET discord_id = %s,
                     discord_name = COALESCE(NULLIF(%s, ''), discord_name),
+                    status = %s::member_status,
                     updated_at = now()
                 WHERE id = %s::uuid
                   AND guild_id = %s
-                  AND (discord_id IS NULL OR discord_id = '' OR discord_id = %s)
                 RETURNING id, ign, discord_id, discord_name, main_class, role;
-            """, (clean_did, clean_dname, clean_mid, resolved_guild_id, clean_did))
-
+            """, (clean_did, clean_dname, new_status, clean_mid, resolved_guild_id))
             updated_row = cur.fetchone()
             if not updated_row:
-                # Row was not updated; verify current state to diagnose why
+                return {"success": False, "error": f"Member record {clean_mid} not found"}
+
+            if old_did and old_did != clean_did:
                 cur.execute("""
-                    SELECT id, ign, discord_id FROM public.members
-                    WHERE id = %s::uuid AND guild_id = %s;
-                """, (clean_mid, resolved_guild_id))
-                curr_row = cur.fetchone()
-                if not curr_row:
-                    return {"success": False, "error": f"Member record {clean_mid} not found"}
-                existing_did = curr_row[2]
-                return {
-                    "success": False,
-                    "error": f"Cannot link: member '{curr_row[1]}' is already linked to Discord ID {existing_did}"
-                }
+                    UPDATE public.auction_requests
+                    SET user_id = %s,
+                        updated_at = now()
+                    WHERE status = 'Pending'
+                      AND (member_id = %s::uuid OR user_id = %s);
+                """, (clean_did, clean_mid, old_did))
+                cur.execute("""
+                    UPDATE public.calamity_zone_queue
+                    SET discord_id = %s
+                    WHERE status = 'Queued'
+                      AND discord_id = %s;
+                """, (clean_did, old_did))
 
             conn.commit()
             return {
@@ -3038,6 +3110,8 @@ def link_existing_member_discord_id_sql(
                 "discord_name": str(updated_row[3]) if updated_row[3] else None,
                 "class": str(updated_row[4]),
                 "role": str(updated_row[5]),
+                "previous_discord_id": old_did,
+                "reactivated": should_reactivate,
                 "error": None
             }
 

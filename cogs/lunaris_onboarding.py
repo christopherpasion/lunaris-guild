@@ -828,7 +828,14 @@ class LunarisRecruiterReviewView(discord.ui.View):
                     slot_info = f"Slot #{slot_num} (DB Row {db_row})" if db_row is not None else f"Slot #{slot_num}"
                 else:
                     slot_info = "Unassigned"
-                discord_info = f"<@{existing_member['discord_id']}>" if existing_member.get("discord_id") else "*(Unlinked)*"
+                existing_did_val = str(existing_member.get("discord_id") or "").strip()
+                applicant_did_val = str(getattr(applicant_member, "id", "") or "").strip()
+                discord_info = f"<@{existing_did_val}> (`{existing_did_val}`)" if existing_did_val else "*(Unlinked)*"
+                rebind_note = (
+                    f"Replaces previous Discord link <@{existing_did_val}> (`{existing_did_val}`) with {applicant_member.mention} (`{applicant_did_val}`), and preserves existing UUID, slot, class, stats, and history."
+                    if (existing_did_val and existing_did_val != applicant_did_val)
+                    else f"Link this Discord account to existing member `{existing_member['id']}`. Preserves existing UUID, slot, class, stats, and history."
+                )
 
                 warn_embed = discord.Embed(
                     title="🔍 Existing SQL Member Detected — Identity Confirmation Required",
@@ -838,13 +845,14 @@ class LunarisRecruiterReviewView(discord.ui.View):
                         f"• **IGN**: `{existing_member['ign']}`\n"
                         f"• **UUID**: `{existing_member['id']}`\n"
                         f"• **Class / Role**: `{existing_member.get('class')}` ({existing_member.get('role')})\n"
+                        f"• **Status**: `{existing_member.get('status') or 'Active'}`\n"
                         f"• **Current Discord Link**: {discord_info}\n"
                         f"• **Roster Slot**: {slot_info}\n\n"
                         f"**Incoming Applicant:**\n"
                         f"• **Discord User**: {applicant_member.mention} (`{applicant_member.id}`)\n"
                         f"• **Applicant IGN**: `{ign}`\n\n"
                         f"⚠️ **Please confirm identity before proceeding:**\n"
-                        f"• **YES — Same Player**: Link this Discord account to existing member `{existing_member['id']}`. Preserves existing UUID, slot, class, stats, and history. Zero duplicate Sheets or SQL rows.\n"
+                        f"• **YES — Same Player**: {rebind_note} Zero duplicate Sheets or SQL rows.\n"
                         f"• **NO — Different Player**: Block duplicate creation. Application remains pending for review.\n"
                         f"• **CANCEL**: Abort with zero changes."
                     ),
@@ -1120,20 +1128,7 @@ class ExistingMemberConfirmationView(discord.ui.View):
         if self.applicant_member and hasattr(self.applicant_member, "roles"):
             pre_existing_role_ids = {r.id for r in getattr(self.applicant_member, "roles", []) if hasattr(r, "id")}
 
-        # 3. Identity / Discord-ID conflict check against existing member record
-        existing_did = self.existing_member.get("discord_id")
-        if existing_did and str(existing_did).strip() != applicant_did:
-            if claim_token:
-                database.release_application_claim(self.app_id, reviewer_id=officer_id, claim_token=claim_token)
-            await interaction.followup.send(
-                f"❌ **Identity Conflict Blocked**: Existing member '{self.ign}' ({self.existing_member['id']}) is already linked to Discord account <@{existing_did}> (ID: `{existing_did}`). "
-                f"It cannot be merged with applicant {self.applicant_member.mention} (ID: `{applicant_did}`). "
-                f"Application #{self.app_id} returned to pending for officer review.",
-                ephemeral=True
-            )
-            return
-
-        # Check if another member already holds applicant's discord_id
+        # 3. Check if applicant Discord ID is already linked to a DIFFERENT member UUID
         from services.supabase_service import get_member_by_discord_id
         existing_for_user = get_member_by_discord_id(applicant_did)
         if existing_for_user and str(existing_for_user.get("id")) != str(self.existing_member.get("id")):
@@ -1146,13 +1141,24 @@ class ExistingMemberConfirmationView(discord.ui.View):
             )
             return
 
-        # 4. Atomic database linking (preserves existing UUID, slot, class, stats, and history)
-        link_res = link_existing_member_discord_id_sql(
-            member_id=self.existing_member["id"],
-            discord_id=applicant_did,
-            discord_name=self.applicant_member.name,
-            guild_id=self.existing_member.get("guild_id")
-        )
+        # 4. Atomic database linking (explicit officer confirmation permits replacing prior Discord ID and reactivating Inactive members)
+        existing_did_clean = str(self.existing_member.get("discord_id") or "").strip()
+        needs_rebind = bool(existing_did_clean and existing_did_clean != applicant_did)
+        existing_status_clean = str(self.existing_member.get("status") or "").strip().lower()
+        needs_reactivate = existing_status_clean in ("inactive", "retired")
+
+        link_kwargs: Dict[str, Any] = {
+            "member_id": self.existing_member["id"],
+            "discord_id": applicant_did,
+            "discord_name": self.applicant_member.name,
+            "guild_id": self.existing_member.get("guild_id"),
+        }
+        if needs_rebind:
+            link_kwargs["allow_rebind"] = True
+        if needs_reactivate:
+            link_kwargs["reactivate_status"] = "Active"
+
+        link_res = link_existing_member_discord_id_sql(**link_kwargs)
         if not link_res.get("success"):
             if claim_token:
                 database.release_application_claim(self.app_id, reviewer_id=officer_id, claim_token=claim_token)
@@ -1162,6 +1168,53 @@ class ExistingMemberConfirmationView(discord.ui.View):
                 ephemeral=True
             )
             return
+
+        # If rebinding from an old Discord ID, migrate local SQLite caches & deprovision old Discord account roles if still in server
+        if needs_rebind and existing_did_clean.isdigit() and applicant_did.isdigit():
+            old_uid_int = int(existing_did_clean)
+            new_uid_int = int(applicant_did)
+            target_ign_str = self.existing_member.get("ign") or self.ign
+            try:
+                database.execute_query(
+                    "UPDATE auction_requests SET user_id = ? WHERE (user_id = ? OR LOWER(TRIM(ign)) = LOWER(TRIM(?))) AND status = 'Pending'",
+                    (new_uid_int, old_uid_int, target_ign_str),
+                    commit=True,
+                )
+                existing_new_prof = database.execute_query(
+                    "SELECT user_id FROM member_profiles WHERE user_id = ?",
+                    (new_uid_int,),
+                    fetch_one=True,
+                )
+                if not existing_new_prof:
+                    database.execute_query(
+                        "UPDATE member_profiles SET user_id = ? WHERE user_id = ? AND LOWER(TRIM(ign)) = LOWER(TRIM(?))",
+                        (new_uid_int, old_uid_int, target_ign_str),
+                        commit=True,
+                    )
+            except Exception as sq_rebind_err:
+                logger.warning(f"Non-fatal SQLite migration warning while rebinding '{target_ign_str}' ({old_uid_int} -> {new_uid_int}): {sq_rebind_err}")
+
+            if interaction.guild:
+                try:
+                    old_discord_member = interaction.guild.get_member(old_uid_int)
+                    bot_top_role = getattr(getattr(interaction.guild, "me", None), "top_role", None)
+                    if (
+                        old_discord_member
+                        and old_discord_member.id != new_uid_int
+                        and not is_recruiter_or_officer(old_discord_member)
+                    ):
+                        roles_to_strip = [
+                            r for r in getattr(old_discord_member, "roles", [])
+                            if getattr(r, "name", "") != "@everyone"
+                            and (bot_top_role is None or r < bot_top_role)
+                        ]
+                        if roles_to_strip:
+                            await old_discord_member.remove_roles(
+                                *roles_to_strip,
+                                reason=f"Discord identity migrated to {new_uid_int} by {officer_name}",
+                            )
+                except Exception as old_role_err:
+                    logger.warning(f"Non-fatal role strip warning for old Discord account {old_uid_int}: {old_role_err}")
 
         # 5. Assign applicant roles safely (decoupled: failure preserves SQL link, partial completion recorded)
         target_class = self.existing_member.get("class") or self.class_name

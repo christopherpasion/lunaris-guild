@@ -418,6 +418,78 @@ describe("TASK-P1-12 Step 1.12A — Admin API Route Security, Validation & Atomi
       expect(json.member.main_class).toBe("High Priest");
       expect(json.member.role).toBe("Healer");
     });
+
+    it("rejects non-numeric Discord user ID format on /api/admin/member/update with 400", async () => {
+      vi.mocked(validateServerSession).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        user: { id: "admin-1", username: "Admin", ign: "AdminOfficer", discordId: "123", discordName: "admin#0001", role: "admin" }
+      });
+
+      const req = new Request("http://localhost:3000/api/admin/member/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          memberId: "55555555-5555-5555-5555-555555555555",
+          discordId: "@invalid-handle"
+        })
+      });
+      const res = await updateMember(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(400);
+      expect(json.success).toBe(false);
+      expect(json.error).toContain("Invalid Discord user ID format");
+    });
+
+    it("returns 409 conflict when uq_members_active_discord_id is violated during update", async () => {
+      vi.mocked(validateServerSession).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        user: { id: "admin-1", username: "Admin", ign: "AdminOfficer", discordId: "123", discordName: "admin#0001", role: "admin" }
+      });
+
+      const existingMember = {
+        id: "55555555-5555-5555-5555-555555555555",
+        ign: "Heiz666",
+        main_class: "High Wizard",
+        build_type: "Meteor",
+        role: "DPS",
+        status: "Active",
+        rank: "Member",
+        discord_id: "1082889557600632913"
+      };
+
+      const findQuery = {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        maybeSingle: vi.fn().mockResolvedValueOnce({ data: existingMember, error: null })
+      };
+
+      mockSupabase.from.mockReturnValueOnce(findQuery);
+      mockSupabase.rpc.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: "23505",
+          message: 'duplicate key value violates unique constraint "uq_members_active_discord_id"'
+        }
+      });
+
+      const req = new Request("http://localhost:3000/api/admin/member/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          memberId: existingMember.id,
+          discordId: "1552618751713878090"
+        })
+      });
+      const res = await updateMember(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(409);
+      expect(json.success).toBe(false);
+      expect(json.error).toBe("Another active member is already linked to this Discord user ID.");
+    });
   });
 
   // ===========================================================================

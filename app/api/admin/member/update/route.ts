@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabase } from "@/src/lib/supabase";
-import { buildSessionFailureResponse, validateServerSession } from "@/src/lib/auth";
+import { buildSessionFailureResponse, invalidateGuildRevalidationCache, validateServerSession } from "@/src/lib/auth";
 import { escapeIlikePattern, isExactCaseInsensitiveMatch } from "@/src/lib/auth-policy";
 import { isOptionalString, parseJsonObjectBody } from "@/src/lib/request-validation";
 import { extractClientIp } from "@/src/lib/audit";
@@ -76,6 +76,16 @@ export async function POST(req: Request) {
 
     if (stats !== undefined && (typeof stats !== "object" || stats === null || Array.isArray(stats))) {
       return NextResponse.json({ success: false, error: "Invalid stats format" }, { status: 400 });
+    }
+
+    if (effectiveDiscordId !== undefined && effectiveDiscordId !== null) {
+      const trimmedDiscordId = typeof effectiveDiscordId === "string" ? effectiveDiscordId.trim() : "";
+      if (trimmedDiscordId !== "" && !/^\d{5,22}$/.test(trimmedDiscordId)) {
+        return NextResponse.json(
+          { success: false, error: "Invalid Discord user ID format. Expected a numeric Discord ID (5-22 digits)." },
+          { status: 400 }
+        );
+      }
     }
 
     const isUuid = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
@@ -214,6 +224,13 @@ export async function POST(req: Request) {
         rpcError.message?.includes("unique constraint") ||
         rpcError.message?.includes("duplicate key")
       ) {
+        const lowerMsg = (rpcError.message || "").toLowerCase();
+        if (lowerMsg.includes("uq_members_active_discord_id") || lowerMsg.includes("discord_id")) {
+          return NextResponse.json(
+            { success: false, error: "Another active member is already linked to this Discord user ID." },
+            { status: 409 }
+          );
+        }
         return NextResponse.json(
           { success: false, error: `Another member already has the IGN '${cleanIgn || existingMember.ign}' in this guild.` },
           { status: 409 }
@@ -258,6 +275,35 @@ export async function POST(req: Request) {
         { success: false, error: rpcResult.error || "Member update failed." },
         { status: statusCode }
       );
+    }
+
+    const oldDiscordId = typeof existingMember.discord_id === "string" ? existingMember.discord_id.trim() : "";
+    const newDiscordId = typeof rpcResult.member?.discord_id === "string" ? rpcResult.member.discord_id.trim() : "";
+    if (oldDiscordId !== newDiscordId) {
+      try {
+        if (oldDiscordId) invalidateGuildRevalidationCache(oldDiscordId);
+        if (newDiscordId) invalidateGuildRevalidationCache(newDiscordId);
+      } catch {
+        // Ignore in mocked test environments
+      }
+      if (newDiscordId) {
+        try {
+          await supabase
+            .from("auction_requests")
+            .update({ user_id: newDiscordId, updated_at: new Date().toISOString() })
+            .eq("status", "Pending")
+            .eq("member_id", existingMember.id);
+          if (oldDiscordId) {
+            await supabase
+              .from("calamity_zone_queue")
+              .update({ discord_id: newDiscordId })
+              .eq("status", "Queued")
+              .eq("discord_id", oldDiscordId);
+          }
+        } catch {
+          // Best-effort cascade across queued subsidiary tables
+        }
+      }
     }
 
     const normalized = normalizeMemberRow(rpcResult.member);
