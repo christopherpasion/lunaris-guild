@@ -205,6 +205,114 @@ describe("TASK-P1-12 Step 1.12D — Atomic Auction, Priority Concurrency & Telem
       expect(json.error).toContain("IGN mismatch");
     });
 
+    it("falls back to member_id lookup when requestId is omitted for a renamed member", async () => {
+      vi.mocked(validateServerSession).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        user: {
+          id: "u-off",
+          username: "officer_bob",
+          discordName: "Bob#0001",
+          ign: "OfficerBob",
+          discordId: "999",
+          role: "admin",
+          guildId: "11111111-1111-1111-1111-111111111111"
+        } as any
+      });
+
+      let auctionLookupCall = 0;
+      mockSupabase.from.mockImplementation((table: string) => {
+        if (table === "auction_requests") {
+          auctionLookupCall += 1;
+          const callIndex = auctionLookupCall;
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            ilike: vi.fn().mockReturnThis(),
+            order: vi.fn().mockReturnThis(),
+            limit: vi.fn().mockImplementation(() => {
+              if (callIndex === 1) {
+                // Direct IGN lookup returns empty because bid still carries old IGN
+                return Promise.resolve({ data: [], error: null });
+              }
+              if (callIndex === 2) {
+                // Fallback member_id lookup locates renamed member's pending bid
+                return Promise.resolve({
+                  data: [
+                    {
+                      request_id: "req-renamed-1",
+                      member_id: "mem-murderous",
+                      user_id: "309250937183272961",
+                      ign: "Murderous",
+                      canonical_item: "Lvl 90 Royal Cold Heart",
+                      category: "Gear"
+                    }
+                  ],
+                  error: null
+                });
+              }
+              return Promise.resolve({ data: [], error: null });
+            })
+          };
+        }
+        if (table === "members") {
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            ilike: vi.fn().mockReturnThis(),
+            limit: vi.fn().mockReturnThis(),
+            maybeSingle: vi.fn().mockResolvedValue({
+              data: { id: "mem-murderous", ign: "福Murderous", discord_id: "309250937183272961" },
+              error: null
+            })
+          };
+        }
+        return { select: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }) };
+      });
+
+      mockSupabase.rpc.mockResolvedValueOnce({
+        data: {
+          success: true,
+          requestId: "req-renamed-1",
+          ign: "福Murderous",
+          itemName: "Lvl 90 Royal Cold Heart",
+          category: "Gear",
+          userId: "309250937183272961",
+          awardedAt: "2026-11-21T10:50:00Z",
+          remainingCount: 0,
+          rotatedToBottom: false,
+          removedFromPriority: true
+        },
+        error: null
+      });
+
+      const req = new Request("http://localhost:3000/api/auction/award", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          itemName: "Lvl 90 Royal Cold Heart",
+          ign: "福Murderous",
+          category: "Gear",
+          removeFromPriority: true
+        })
+      });
+
+      const res = await awardAuctionItem(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(json.success).toBe(true);
+      expect(json.awarded.requestId).toBe("req-renamed-1");
+      expect(json.awarded.ign).toBe("福Murderous");
+      expect(mockSupabase.rpc).toHaveBeenCalledWith(
+        "award_auction_request_atomic",
+        expect.objectContaining({
+          p_request_id: "req-renamed-1",
+          p_expected_ign: "福Murderous"
+        })
+      );
+    });
+
     it("permits authorized Admin or SuperAdmin to execute award", async () => {
       vi.mocked(validateServerSession).mockResolvedValueOnce({
         ok: true,

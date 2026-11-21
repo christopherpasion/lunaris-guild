@@ -114,6 +114,52 @@ export async function POST(request: Request) {
         if (!discordId && pendingRows[0].user_id) {
           discordId = String(pendingRows[0].user_id);
         }
+      } else {
+        // Fallback for renamed members: resolve member_id from members and locate pending bid by member_id
+        try {
+          const memberTable: any = supabase.from("members");
+          if (typeof memberTable?.select === "function") {
+            let memQ = memberTable.select("id, ign, discord_id");
+            if (typeof memQ?.eq === "function") {
+              memQ = memQ.eq("guild_id", normalizedGuildId);
+            }
+            if (typeof memQ?.ilike === "function") {
+              memQ = memQ.ilike("ign", escapedIgn);
+            }
+            if (typeof memQ?.limit === "function") {
+              memQ = memQ.limit(2);
+            }
+            const memRes =
+              typeof memQ?.maybeSingle === "function" ? await memQ.maybeSingle() : await memQ;
+            const matchedMember = memRes?.data;
+            if (
+              matchedMember?.id &&
+              (matchedMember.ign === undefined || isExactCaseInsensitiveMatch(matchedMember.ign, ign))
+            ) {
+              if (!discordId && matchedMember.discord_id) {
+                discordId = String(matchedMember.discord_id);
+              }
+              const { data: memberPendingRows } = await supabase
+                .from("auction_requests")
+                .select("request_id, member_id, user_id, ign, canonical_item, category")
+                .eq("guild_id", normalizedGuildId)
+                .eq("member_id", matchedMember.id)
+                .ilike("canonical_item", escapedItemName)
+                .eq("status", "Pending")
+                .order("created_at", { ascending: true })
+                .limit(1);
+
+              if (memberPendingRows && memberPendingRows.length > 0) {
+                requestId = memberPendingRows[0].request_id;
+                if (!discordId && memberPendingRows[0].user_id) {
+                  discordId = String(memberPendingRows[0].user_id);
+                }
+              }
+            }
+          }
+        } catch (aliasErr) {
+          console.warn("Member-ID fallback lookup for pending auction request notice:", aliasErr);
+        }
       }
     }
 
