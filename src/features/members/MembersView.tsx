@@ -1688,11 +1688,12 @@ export function MembersView({
         </div>
       </div>
 
-      {/* 2. Responsive Filter & Action Toolbar (Static on Mobile, Sticky on Desktop) */}
-      <div className="static md:sticky md:top-16 z-20 border border-slate-800 bg-slate-950 p-2.5 sm:p-3 shadow-sm rounded-lg">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between w-full min-w-0">
+      {/* 2. Responsive 2-Row Filter & Action Toolbar (Static on Mobile, Sticky on Desktop) */}
+      <div className="static md:sticky md:top-16 z-20 border border-slate-800 bg-slate-950 p-2.5 sm:p-3 shadow-sm rounded-lg space-y-2.5">
+        {/* Row 1: Spacious Search + Class Filter + Primary Add Member CTA */}
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center w-full min-w-0">
           {/* Search Input */}
-          <label htmlFor="members-directory-search" className="relative w-full sm:min-w-60 sm:flex-1">
+          <label htmlFor="members-directory-search" className="relative w-full sm:flex-1 min-w-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
             <input
               id="members-directory-search"
@@ -1708,7 +1709,7 @@ export function MembersView({
           </label>
 
           {/* Class Filter Dropdown */}
-          <label htmlFor="members-class-filter" className="relative w-full sm:w-auto">
+          <label htmlFor="members-class-filter" className="relative w-full sm:w-44 shrink-0">
             <Filter className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
             <select
               id="members-class-filter"
@@ -1716,7 +1717,7 @@ export function MembersView({
               aria-label="Filter guild members by class"
               value={classFilter}
               onChange={(event) => setClassFilter(event.target.value as ClassName | "All")}
-              className="h-9 sm:h-10 w-full sm:min-w-40 appearance-none border border-slate-700 bg-slate-950 pl-9 pr-8 text-xs sm:text-sm text-slate-100 rounded focus:border-blue-500 focus:outline-none"
+              className="h-9 sm:h-10 w-full appearance-none border border-slate-700 bg-slate-950 pl-9 pr-8 text-xs sm:text-sm text-slate-100 rounded focus:border-blue-500 focus:outline-none"
             >
               <option value="All">All Classes</option>
               {classes.map((className) => (
@@ -1728,12 +1729,23 @@ export function MembersView({
             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
           </label>
 
-          {/* Action Buttons: 2-Column Side-by-Side on Mobile, Flex on Tablet/Desktop */}
-          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0">
+          {/* Primary Action: Add Member */}
+          <PrimaryButton
+            onClick={() => setIsAddMemberModalOpen(true)}
+            className="h-9 sm:h-10 w-full sm:w-auto px-3.5 py-0 justify-center text-xs rounded shrink-0"
+          >
+            <Users className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Add Member</span>
+          </PrimaryButton>
+        </div>
+
+        {/* Row 2: Wrapping Officer Tools (Left) + Authoritative Status Pill (Right) */}
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between w-full min-w-0 border-t border-slate-800/80 pt-2.5">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto min-w-0">
             <button
               type="button"
               onClick={() => setIsImportModalOpen(true)}
-              className="h-9 sm:h-10 w-full sm:w-auto px-3 border border-emerald-500/50 bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition rounded"
+              className="h-8 sm:h-9 w-full sm:w-auto px-3 border border-emerald-500/50 bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition rounded"
             >
               <Upload className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
               <span className="truncate">Import CSV / Excel</span>
@@ -1742,7 +1754,7 @@ export function MembersView({
               type="button"
               onClick={handleSyncSheets}
               disabled={isSyncingSheets}
-              className="h-9 sm:h-10 w-full sm:w-auto px-3 border border-cyan-500/50 bg-cyan-950/40 hover:bg-cyan-900/50 text-cyan-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition rounded disabled:opacity-50"
+              className="h-8 sm:h-9 w-full sm:w-auto px-3 border border-cyan-500/50 bg-cyan-950/40 hover:bg-cyan-900/50 text-cyan-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition rounded disabled:opacity-50"
               title="Push authoritative PostgreSQL roster to Google Sheets mirror"
             >
               <RefreshCw className={cx("h-3.5 w-3.5 text-cyan-400 shrink-0", isSyncingSheets && "animate-spin")} />
@@ -1754,7 +1766,7 @@ export function MembersView({
                 fetchJobRequests();
                 setIsJobQueueOpen(true);
               }}
-              className="h-9 sm:h-10 w-full sm:w-auto px-3 border border-indigo-500/50 bg-indigo-950/40 hover:bg-indigo-900/50 text-indigo-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition rounded"
+              className="h-8 sm:h-9 w-full sm:w-auto px-3 border border-indigo-500/50 bg-indigo-950/40 hover:bg-indigo-900/50 text-indigo-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition rounded"
             >
               <Shield className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
               <span className="truncate">Requests</span>
@@ -1768,19 +1780,19 @@ export function MembersView({
               <button
                 type="button"
                 onClick={() => setIsPilotModalOpen(true)}
-                className="h-9 sm:h-10 w-full sm:w-auto px-3 border border-amber-500/50 bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition rounded"
+                className="h-8 sm:h-9 w-full sm:w-auto px-3 border border-amber-500/50 bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition rounded"
                 title="View and manage [P] pilot Discord links"
               >
                 <span className="truncate">[P] Pilots</span>
               </button>
             )}
-            <PrimaryButton
-              onClick={() => setIsAddMemberModalOpen(true)}
-              className="h-9 sm:h-10 w-full sm:w-auto py-0 justify-center text-xs rounded"
-            >
-              <Users className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Add Member</span>
-            </PrimaryButton>
+          </div>
+
+          <div className="self-start lg:self-auto inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium border border-blue-500/30 bg-blue-500/10 text-blue-200 shrink-0">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            <span>SQL Authority: Active</span>
+            <span className="text-slate-500">•</span>
+            <span className="text-slate-400">Sheet Mirror: Automated</span>
           </div>
         </div>
       </div>
@@ -1788,7 +1800,7 @@ export function MembersView({
       {/* Quick-Sort Bar & Status Filter */}
       <div className="space-y-2.5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-1 py-1">
-          {/* Status Filter Toggle & Authoritative Badge */}
+          {/* Status Filter Toggle */}
           <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
             <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold shrink-0">Filter:</span>
             <button
@@ -1809,13 +1821,6 @@ export function MembersView({
                 </span>
               )}
             </button>
-
-            <div className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium border border-blue-500/30 bg-blue-500/10 text-blue-200">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-              <span>SQL Authority: Active</span>
-              <span className="text-slate-500">•</span>
-              <span className="text-slate-400">Sheet Mirror: Automated</span>
-            </div>
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
