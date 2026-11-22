@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { LogOut, RefreshCw, CheckCircle, X, ChevronRight } from "lucide-react";
 import type { AuthUser } from "@/src/lib/auth";
+import { ThemeToggle } from "@/src/features/shared/ThemeToggle";
 import type { ClassName } from "@/src/types";
 import {
   CALAMITY_BOSS_TABLE,
@@ -746,6 +747,7 @@ export function CalamityZoneView({
             </div>
 
             <div className="flex items-center gap-1 sm:gap-3 shrink-0">
+              <ThemeToggle />
               <div className="hidden text-right text-xs md:block">
                 <div className="font-semibold text-slate-300">
                   {currentUser?.discordName || (currentUser?.username ? `@${currentUser.username}` : "")}

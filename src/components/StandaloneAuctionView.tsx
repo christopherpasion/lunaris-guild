@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  Check,
   ChevronDown,
   LogOut,
   Plus,
@@ -19,6 +20,7 @@ import {
   CANONICAL_RELIC_TIERS
 } from "@/src/data/auction-catalog";
 import { cx } from "@/src/features/shared/class-styles";
+import { ThemeToggle } from "@/src/features/shared/ThemeToggle";
 
 type AuctionCategory = "Card" | "Gear" | "Relic";
 
@@ -123,10 +125,6 @@ export function StandaloneAuctionView({
   const [awardsTab, setAwardsTab] = useState<"mine" | "guild">("mine");
   const [cancellingRequestId, setCancellingRequestId] = useState<string | null>(null);
 
-  const toggleExpandItem = useCallback((itemKey: string) => {
-    setExpandedItems((prev) => ({ ...prev, [itemKey]: !prev[itemKey] }));
-  }, []);
-
   // Request Auction Item modal state
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
   const [requestCategory, setRequestCategory] = useState<AuctionCategory>("Card");
@@ -136,6 +134,9 @@ export function StandaloneAuctionView({
   const [requestQty, setRequestQty] = useState<number>(1);
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
   const [requestModalError, setRequestModalError] = useState<string | null>(null);
+  const [isItemDropdownOpen, setIsItemDropdownOpen] = useState(false);
+  const [isRelicBaseDropdownOpen, setIsRelicBaseDropdownOpen] = useState(false);
+  const [modalItemSearch, setModalItemSearch] = useState("");
 
   const callerIgn = (currentUser?.ign || currentUser?.username || "").trim();
 
@@ -236,6 +237,33 @@ export function StandaloneAuctionView({
     });
   }, [queueData, selectedCategory, searchQuery]);
 
+  const toggleExpandRow = useCallback(
+    (itemIndex: number) => {
+      const clickedItem = filteredItems[itemIndex];
+      if (!clickedItem) return;
+      const clickedKey = `${clickedItem.category}:::${clickedItem.itemName}`;
+      const cols =
+        typeof window === "undefined"
+          ? 3
+          : window.innerWidth >= 1280
+            ? 3
+            : window.innerWidth >= 768
+              ? 2
+              : 1;
+      const rowStart = Math.floor(itemIndex / cols) * cols;
+      const rowItems = filteredItems.slice(rowStart, rowStart + cols);
+      setExpandedItems((prev) => {
+        const nextExpanded = !prev[clickedKey];
+        const nextState = { ...prev };
+        for (const rowItem of rowItems) {
+          nextState[`${rowItem.category}:::${rowItem.itemName}`] = nextExpanded;
+        }
+        return nextState;
+      });
+    },
+    [filteredItems]
+  );
+
   const openRequestModal = (presetCategory?: AuctionCategory, presetItem?: string) => {
     const cat = presetCategory || "Card";
     setRequestCategory(cat);
@@ -254,12 +282,18 @@ export function StandaloneAuctionView({
     }
     setRequestQty(1);
     setRequestModalError(null);
+    setIsItemDropdownOpen(false);
+    setIsRelicBaseDropdownOpen(false);
+    setModalItemSearch("");
     setIsRequestModalOpen(true);
   };
 
   const handleCategoryChangeInModal = (nextCat: AuctionCategory) => {
     setRequestCategory(nextCat);
     setRequestModalError(null);
+    setIsItemDropdownOpen(false);
+    setIsRelicBaseDropdownOpen(false);
+    setModalItemSearch("");
     if (nextCat === "Relic") {
       const base = CANONICAL_RELIC_BASES[0] || "Luminous Aegis";
       const tier = "Divine";
@@ -377,6 +411,7 @@ export function StandaloneAuctionView({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <ThemeToggle />
             <div className="hidden text-right text-xs md:block">
               <div className="font-semibold text-slate-300">
                 {currentUser?.discordName || (currentUser?.username ? `@${currentUser.username}` : "")}
@@ -636,7 +671,7 @@ export function StandaloneAuctionView({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-                  {filteredItems.map((item) => {
+                  {filteredItems.map((item, itemIndex) => {
                     const itemKey = `${item.category}:::${item.itemName}`;
                     const hasActiveSearch = searchQuery.trim().length > 0;
                     const isExpanded = !!expandedItems[itemKey] || hasActiveSearch;
@@ -689,12 +724,7 @@ export function StandaloneAuctionView({
                             </button>
                           </div>
 
-                          <ol
-                            className={cx(
-                              "mt-1.5 space-y-1",
-                              isExpanded && item.bidders.length > 8 && "max-h-60 overflow-y-auto pr-1"
-                            )}
-                          >
+                          <ol className="mt-1.5 space-y-1">
                             {visibleBidders.map((bidder, idx) => {
                               const isMe = callerIgnSet.has((bidder.ign || "").trim().toLowerCase());
                               return (
@@ -759,7 +789,7 @@ export function StandaloneAuctionView({
                         {item.bidders.length > 5 && !hasActiveSearch ? (
                           <button
                             type="button"
-                            onClick={() => toggleExpandItem(itemKey)}
+                            onClick={() => toggleExpandRow(itemIndex)}
                             className="flex w-full items-center justify-center gap-1 rounded border border-slate-800 bg-slate-900/40 py-1 text-[11px] font-semibold text-slate-400 hover:border-slate-700 hover:text-slate-200 transition cursor-pointer"
                           >
                             <span>
@@ -986,92 +1016,196 @@ export function StandaloneAuctionView({
                 </div>
               </div>
 
-              {/* Item Picker */}
+              {/* Item Picker — Custom Lunaris-Themed Dropdowns & Pills */}
               {requestCategory === "Relic" ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-3">
+                  {/* Relic Base Custom Dropdown */}
                   <div className="space-y-1.5">
-                    <label
-                      htmlFor="standalone-relic-base"
+                    <span
+                      id="standalone-relic-base-label"
                       className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400"
                     >
                       Relic Name
-                    </label>
-                    <select
-                      id="standalone-relic-base"
-                      name="standaloneRelicBase"
-                      value={relicBase}
-                      onChange={(e) => {
-                        setRelicBase(e.target.value);
-                        setRequestItemName(`${e.target.value}: ${relicTier}`);
-                      }}
-                      className="h-9 w-full rounded border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
-                    >
-                      {CANONICAL_RELIC_BASES.map((base) => (
-                        <option key={base} value={base}>
-                          {base}
-                        </option>
-                      ))}
-                    </select>
+                    </span>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        id="standalone-relic-base"
+                        aria-labelledby="standalone-relic-base-label"
+                        aria-haspopup="listbox"
+                        aria-expanded={isRelicBaseDropdownOpen}
+                        onClick={() => setIsRelicBaseDropdownOpen((v) => !v)}
+                        className="flex h-9 w-full items-center justify-between rounded border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100 hover:border-amber-500/60 focus:border-amber-500 focus:outline-none transition cursor-pointer"
+                      >
+                        <span className="truncate font-medium">{relicBase}</span>
+                        <ChevronDown
+                          className={cx(
+                            "h-3.5 w-3.5 text-slate-400 shrink-0 transition-transform duration-150",
+                            isRelicBaseDropdownOpen && "rotate-180 text-amber-400"
+                          )}
+                        />
+                      </button>
+
+                      {isRelicBaseDropdownOpen ? (
+                        <div
+                          role="listbox"
+                          aria-labelledby="standalone-relic-base-label"
+                          className="mt-1 max-h-48 w-full overflow-y-auto rounded border border-slate-700 bg-[#060a14] py-1 shadow-2xl divide-y divide-slate-800/40"
+                        >
+                          {CANONICAL_RELIC_BASES.map((base) => {
+                            const isSelected = relicBase === base;
+                            return (
+                              <button
+                                key={base}
+                                type="button"
+                                role="option"
+                                aria-selected={isSelected}
+                                onClick={() => {
+                                  setRelicBase(base);
+                                  setRequestItemName(`${base}: ${relicTier}`);
+                                  setIsRelicBaseDropdownOpen(false);
+                                }}
+                                className={cx(
+                                  "flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition cursor-pointer",
+                                  isSelected
+                                    ? "bg-amber-500/15 text-amber-200 font-semibold"
+                                    : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
+                                )}
+                              >
+                                <span className="truncate">{base}</span>
+                                {isSelected ? (
+                                  <Check className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
 
+                  {/* Relic Tier Pills */}
                   <div className="space-y-1.5">
-                    <label
-                      htmlFor="standalone-relic-tier"
+                    <span
+                      id="standalone-relic-tier-label"
                       className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400"
                     >
                       Relic Tier
-                    </label>
-                    <select
-                      id="standalone-relic-tier"
-                      name="standaloneRelicTier"
-                      value={relicTier}
-                      onChange={(e) => {
-                        setRelicTier(e.target.value);
-                        setRequestItemName(`${relicBase}: ${e.target.value}`);
-                      }}
-                      className="h-9 w-full rounded border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                    </span>
+                    <div
+                      role="group"
+                      aria-labelledby="standalone-relic-tier-label"
+                      className="grid grid-cols-3 sm:grid-cols-5 gap-1.5"
                     >
-                      {CANONICAL_RELIC_TIERS.map((tier) => (
-                        <option key={tier} value={tier}>
-                          {tier}
-                        </option>
-                      ))}
-                    </select>
+                      {CANONICAL_RELIC_TIERS.map((tier) => {
+                        const isSelected = relicTier === tier;
+                        return (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() => {
+                              setRelicTier(tier);
+                              setRequestItemName(`${relicBase}: ${tier}`);
+                            }}
+                            className={cx(
+                              "rounded border px-2 py-1.5 text-[11px] font-semibold transition cursor-pointer truncate",
+                              isSelected
+                                ? "border-amber-500 bg-amber-500/20 text-amber-200"
+                                : "border-slate-700 bg-slate-950 text-slate-400 hover:text-white"
+                            )}
+                          >
+                            {tier}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="standalone-auction-item"
+                  <span
+                    id="standalone-auction-item-label"
                     className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400"
                   >
                     Item Name
-                  </label>
-                  <select
-                    id="standalone-auction-item"
-                    name="standaloneAuctionItem"
-                    value={
-                      CANONICAL_AUCTION_CATALOG[requestCategory].includes(requestItemName)
-                        ? requestItemName
-                        : "__custom__"
-                    }
-                    onChange={(e) => {
-                      if (e.target.value !== "__custom__") {
-                        setRequestItemName(e.target.value);
-                      }
-                    }}
-                    className="h-9 w-full rounded border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
-                  >
-                    {CANONICAL_AUCTION_CATALOG[requestCategory].map((item) => (
-                      <option key={item} value={item}>
-                        {item}
-                      </option>
-                    ))}
-                    {!CANONICAL_AUCTION_CATALOG[requestCategory].includes(requestItemName) &&
-                    requestItemName ? (
-                      <option value="__custom__">{requestItemName}</option>
+                  </span>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      id="standalone-auction-item"
+                      aria-labelledby="standalone-auction-item-label"
+                      aria-haspopup="listbox"
+                      aria-expanded={isItemDropdownOpen}
+                      onClick={() => setIsItemDropdownOpen((v) => !v)}
+                      className="flex h-9 w-full items-center justify-between rounded border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100 hover:border-amber-500/60 focus:border-amber-500 focus:outline-none transition cursor-pointer"
+                    >
+                      <span className="truncate font-medium">
+                        {requestItemName || `Select ${requestCategory}...`}
+                      </span>
+                      <ChevronDown
+                        className={cx(
+                          "h-3.5 w-3.5 text-slate-400 shrink-0 transition-transform duration-150",
+                          isItemDropdownOpen && "rotate-180 text-amber-400"
+                        )}
+                      />
+                    </button>
+
+                    {isItemDropdownOpen ? (
+                      <div className="mt-1 rounded border border-slate-700 bg-[#060a14] shadow-2xl overflow-hidden">
+                        <div className="border-b border-slate-800 p-1.5">
+                          <input
+                            id="standalone-modal-item-filter"
+                            name="standaloneModalItemFilter"
+                            type="text"
+                            value={modalItemSearch}
+                            onChange={(e) => setModalItemSearch(e.target.value)}
+                            placeholder={`Filter ${requestCategory.toLowerCase()}s...`}
+                            aria-label={`Filter ${requestCategory} catalog items`}
+                            className="h-7 w-full rounded border border-slate-800 bg-slate-950 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+                          />
+                        </div>
+                        <div
+                          role="listbox"
+                          aria-labelledby="standalone-auction-item-label"
+                          className="max-h-48 overflow-y-auto py-1 divide-y divide-slate-800/40"
+                        >
+                          {CANONICAL_AUCTION_CATALOG[requestCategory]
+                            .filter((item) =>
+                              !modalItemSearch.trim()
+                                ? true
+                                : item.toLowerCase().includes(modalItemSearch.trim().toLowerCase())
+                            )
+                            .map((item) => {
+                              const isSelected = requestItemName === item;
+                              return (
+                                <button
+                                  key={item}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isSelected}
+                                  onClick={() => {
+                                    setRequestItemName(item);
+                                    setIsItemDropdownOpen(false);
+                                    setModalItemSearch("");
+                                  }}
+                                  className={cx(
+                                    "flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition cursor-pointer",
+                                    isSelected
+                                      ? "bg-amber-500/15 text-amber-200 font-semibold"
+                                      : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
+                                  )}
+                                >
+                                  <span className="truncate">{item}</span>
+                                  {isSelected ? (
+                                    <Check className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </div>
                     ) : null}
-                  </select>
+                  </div>
                 </div>
               )}
 

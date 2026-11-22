@@ -645,11 +645,6 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
     };
   }, []);
 
-  const toggleExpand = (category: string, itemName: string) => {
-    const key = `${category}:::${itemName}`;
-    setExpandedItems((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
-
   const filteredItems = useMemo(() => {
     if (!data?.items) return [];
     let items = data.items;
@@ -669,6 +664,36 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
 
     return items;
   }, [data, itemCategoryFilter, searchQuery]);
+
+  const toggleExpand = (category: string, itemName: string, itemIndex?: number) => {
+    const key = `${category}:::${itemName}`;
+    const idx =
+      typeof itemIndex === "number"
+        ? itemIndex
+        : filteredItems.findIndex((i) => i.category === category && i.itemName === itemName);
+    if (idx < 0) {
+      setExpandedItems((prev) => ({ ...prev, [key]: !prev[key] }));
+      return;
+    }
+    const cols =
+      typeof window === "undefined"
+        ? 3
+        : window.innerWidth >= 1280
+          ? 3
+          : window.innerWidth >= 768
+            ? 2
+            : 1;
+    const rowStart = Math.floor(idx / cols) * cols;
+    const rowItems = filteredItems.slice(rowStart, rowStart + cols);
+    setExpandedItems((prev) => {
+      const nextExpanded = !prev[key];
+      const nextState = { ...prev };
+      for (const rowItem of rowItems) {
+        nextState[`${rowItem.category}:::${rowItem.itemName}`] = nextExpanded;
+      }
+      return nextState;
+    });
+  };
 
   const filteredAwards = useMemo(() => {
     if (!data?.recentAwards) return [];
@@ -1221,7 +1246,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
             </div>
           ) : (
             <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-              {filteredItems.map((item) => {
+              {filteredItems.map((item, itemIndex) => {
                 const catStyle = getCategoryStyles(item.category);
                 const itemKey = `${item.category}:::${item.itemName}`;
                 const isExpanded = !!expandedItems[itemKey];
@@ -1360,7 +1385,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                       {/* Expand / Collapse Button */}
                       {item.bidders.length > 5 ? (
                         <button
-                          onClick={() => toggleExpand(item.category, item.itemName)}
+                          onClick={() => toggleExpand(item.category, item.itemName, itemIndex)}
                           className="mt-2 flex w-full items-center justify-center gap-1 border border-slate-800 bg-slate-900/30 py-1.5 text-xs font-semibold text-slate-400 transition-colors hover:border-slate-700 hover:text-slate-200"
                         >
                           <span>
