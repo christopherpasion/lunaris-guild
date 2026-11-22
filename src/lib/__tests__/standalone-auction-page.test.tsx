@@ -40,15 +40,22 @@ describe("Standalone /auction Page & View", () => {
     expect(html).toContain("Request Auction Item");
     expect(html).toContain("Portal");
     expect(html).toContain("Sign Out");
+    expect(html).toContain("/lunaris-logo-transparent.png");
+    expect(html).not.toContain("/lunaris-logo.png");
     expect(html).not.toContain("Confirm Award");
     expect(html).not.toContain("Award 1u");
   });
 
-  it("keeps /auction strictly member-focused even for admin users (no /api/auction/award or /api/auction/priority calls)", () => {
+  it("keeps /auction strictly member-focused and compact (top-5 collapsible queue cards, 3-col grid, no /api/auction/award or /api/auction/priority calls)", () => {
     const viewSource = fs.readFileSync(
       path.resolve(process.cwd(), "src/components/StandaloneAuctionView.tsx"),
       "utf8"
     );
+    expect(viewSource).toContain('"/lunaris-logo-transparent.png"');
+    expect(viewSource).not.toContain('"/lunaris-logo.png"');
+    expect(viewSource).toContain("item.bidders.slice(0, 5)");
+    expect(viewSource).toContain("xl:grid-cols-3");
+    expect(viewSource).toContain("Show all ${item.bidders.length} bidders");
     expect(viewSource).toContain('"/api/auction/queue"');
     expect(viewSource).toContain('"/api/member/auction/request"');
     expect(viewSource).toContain('"/api/member/auction/cancel"');

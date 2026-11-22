@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  ChevronDown,
   LogOut,
   Plus,
   RefreshCw,
@@ -118,8 +119,13 @@ export function StandaloneAuctionView({
 
   const [selectedCategory, setSelectedCategory] = useState<"All" | AuctionCategory>("All");
   const [searchQuery, setSearchQuery] = useState("");
+  const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
   const [awardsTab, setAwardsTab] = useState<"mine" | "guild">("mine");
   const [cancellingRequestId, setCancellingRequestId] = useState<string | null>(null);
+
+  const toggleExpandItem = useCallback((itemKey: string) => {
+    setExpandedItems((prev) => ({ ...prev, [itemKey]: !prev[itemKey] }));
+  }, []);
 
   // Request Auction Item modal state
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
@@ -343,13 +349,17 @@ export function StandaloneAuctionView({
     <div className="min-h-screen w-full bg-[#050811] text-slate-100">
       {/* Standalone Header — matches /cz */}
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#070b16]/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <Link href="/" title="Back to LUNARIS Portal" className="shrink-0">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2 sm:px-4 sm:py-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <Link
+              href="/"
+              title="Back to LUNARIS Portal"
+              className="flex items-center justify-center h-8 w-8 sm:h-9 sm:w-9 shrink-0 select-none hover:opacity-90 transition"
+            >
               <img
-                src="/lunaris-logo.png"
-                alt="LUNARIS"
-                className="h-8 w-8 sm:h-10 sm:w-10 object-contain drop-shadow-[0_0_10px_rgba(234,179,8,0.35)]"
+                src="/lunaris-logo-transparent.png"
+                alt="LUNARIS Crest"
+                className="h-8 w-8 sm:h-9 sm:w-9 object-contain drop-shadow-[0_0_10px_rgba(234,179,8,0.35)]"
               />
             </Link>
             <div className="min-w-0">
@@ -360,13 +370,13 @@ export function StandaloneAuctionView({
                 <span>/</span>
                 <span className="text-amber-300 font-bold">GUILD AUCTION</span>
               </div>
-              <h1 className="mt-0.5 leading-normal text-sm sm:text-base font-bold text-white truncate">
+              <h1 className="mt-0.5 leading-tight text-sm font-bold text-white truncate">
                 {callerIgn || "Guild Member"}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <div className="hidden text-right text-xs md:block">
               <div className="font-semibold text-slate-300">
                 {currentUser?.discordName || (currentUser?.username ? `@${currentUser.username}` : "")}
@@ -375,7 +385,7 @@ export function StandaloneAuctionView({
             </div>
             <Link
               href="/"
-              className="inline-flex items-center gap-1 border border-slate-700 bg-slate-900 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs text-slate-300 hover:border-slate-600 hover:text-white rounded transition whitespace-nowrap"
+              className="inline-flex items-center gap-1 border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] sm:text-xs text-slate-300 hover:border-slate-600 hover:text-white rounded transition whitespace-nowrap"
             >
               Portal
             </Link>
@@ -384,7 +394,7 @@ export function StandaloneAuctionView({
               onClick={() => void fetchAuctionData(true)}
               disabled={isRefreshing}
               title="Refresh auction queue"
-              className="inline-flex items-center gap-1.5 border border-slate-700 bg-slate-900 p-1.5 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs text-slate-300 hover:border-slate-600 hover:text-white rounded transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 border border-slate-700 bg-slate-900 p-1.5 sm:px-2.5 sm:py-1 text-[11px] sm:text-xs text-slate-300 hover:border-slate-600 hover:text-white rounded transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <RefreshCw className={cx("h-3.5 w-3.5", isRefreshing && "animate-spin")} />
               <span className="hidden sm:inline">Refresh</span>
@@ -394,7 +404,7 @@ export function StandaloneAuctionView({
                 type="button"
                 onClick={onSignOut}
                 title="Sign out"
-                className="inline-flex items-center gap-1.5 border border-slate-700 bg-slate-900 p-1.5 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs text-slate-300 hover:border-slate-600 hover:text-white rounded transition cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 border border-slate-700 bg-slate-900 p-1.5 sm:px-2.5 sm:py-1 text-[11px] sm:text-xs text-slate-300 hover:border-slate-600 hover:text-white rounded transition cursor-pointer whitespace-nowrap"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Sign Out</span>
@@ -404,11 +414,11 @@ export function StandaloneAuctionView({
         </div>
       </header>
 
-      <div className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-6 space-y-5">
+      <div className="mx-auto max-w-6xl px-3 py-3 sm:px-4 sm:py-4 space-y-3.5">
         {feedback ? (
           <div
             className={cx(
-              "p-3 text-xs rounded border flex items-center justify-between gap-3",
+              "px-3 py-2 text-xs rounded border flex items-center justify-between gap-3",
               feedback.type === "success"
                 ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-200"
                 : "border-rose-500/40 bg-rose-950/30 text-rose-200"
@@ -427,19 +437,19 @@ export function StandaloneAuctionView({
         ) : null}
 
         {/* Top Summary & Request Action Bar */}
-        <div className="border border-slate-800 bg-[#090e1c] px-3.5 py-3 sm:px-5 sm:py-4 rounded-lg flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 rounded border border-amber-500/30 bg-amber-950/30 px-2.5 py-1 font-mono text-amber-200">
+        <div className="border border-slate-800 bg-[#090e1c] px-3 py-2.5 sm:px-4 sm:py-2.5 rounded-lg flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-950/30 px-2 py-0.5 font-mono text-amber-200">
               <span className="font-sans text-amber-300/80">My Quota:</span>
               <span className="font-bold">
                 {myTotalPendingUnits} / {MAX_PENDING_UNITS}
               </span>
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-slate-300">
+            <span className="inline-flex items-center gap-1 rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-slate-300">
               <span className="font-sans text-slate-400">Active Items:</span>
               <span className="font-bold text-white">{queueData?.totalItems ?? 0}</span>
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded border border-slate-800 bg-slate-950 px-2.5 py-1 font-mono text-slate-300">
+            <span className="inline-flex items-center gap-1 rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-slate-300">
               <span className="font-sans text-slate-400">Total Units:</span>
               <span className="font-bold text-white">{queueData?.totalUnits ?? 0}</span>
             </span>
@@ -449,25 +459,25 @@ export function StandaloneAuctionView({
             type="button"
             onClick={() => openRequestModal()}
             disabled={remainingQuota <= 0}
-            className="inline-flex items-center justify-center gap-1.5 rounded border border-amber-500/60 bg-amber-500/15 hover:bg-amber-500/25 px-4 py-2 text-xs font-semibold text-amber-200 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="inline-flex items-center justify-center gap-1.5 rounded border border-amber-500/60 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-200 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-3.5 w-3.5" />
             <span>Request Auction Item</span>
           </button>
         </div>
 
         {isLoading ? (
-          <div className="border border-slate-800 bg-[#090e1c] rounded-lg py-12 flex items-center justify-center gap-2.5 text-xs text-slate-400">
+          <div className="border border-slate-800 bg-[#090e1c] rounded-lg py-10 flex items-center justify-center gap-2.5 text-xs text-slate-400">
             <RefreshCw className="h-4 w-4 animate-spin text-amber-400" />
             <span>Loading live guild auction queue...</span>
           </div>
         ) : loadError ? (
-          <div className="border border-rose-500/40 bg-rose-950/20 rounded-lg p-6 text-center space-y-3">
+          <div className="border border-rose-500/40 bg-rose-950/20 rounded-lg p-5 text-center space-y-2.5">
             <p className="text-xs text-rose-300">{loadError}</p>
             <button
               type="button"
               onClick={() => void fetchAuctionData(false)}
-              className="rounded border border-rose-500/50 bg-rose-900/40 px-3.5 py-1.5 text-xs font-semibold text-rose-100 hover:bg-rose-900/60 transition"
+              className="rounded border border-rose-500/50 bg-rose-900/40 px-3 py-1 text-xs font-semibold text-rose-100 hover:bg-rose-900/60 transition"
             >
               Retry
             </button>
@@ -475,11 +485,11 @@ export function StandaloneAuctionView({
         ) : (
           <>
             {/* Section 1: My Active Bids */}
-            <section className="border border-slate-800 bg-[#090e1c] p-3.5 sm:p-5 rounded-lg space-y-3.5">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-800/80 pb-3">
+            <section className="border border-slate-800 bg-[#090e1c] p-3 sm:p-4 rounded-lg space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 border-b border-slate-800/80 pb-2">
                 <div>
-                  <h2 className="text-sm sm:text-base font-bold text-white">My Active Auction Requests</h2>
-                  <p className="text-xs text-slate-400">
+                  <h2 className="text-xs sm:text-sm font-bold text-white">My Active Auction Requests</h2>
+                  <p className="text-[11px] text-slate-400">
                     Your live queue positions across Cards, Gear, and Relics. Cancel anytime if your needs change.
                   </p>
                 </div>
@@ -489,41 +499,42 @@ export function StandaloneAuctionView({
               </div>
 
               {myActiveBids.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400 space-y-3">
+                <div className="py-4 text-center text-xs text-slate-400 space-y-2">
                   <p>You have no active pending bids right now.</p>
                   <button
                     type="button"
                     onClick={() => openRequestModal()}
-                    className="inline-flex items-center gap-1.5 rounded border border-amber-500/50 bg-amber-500/10 hover:bg-amber-500/20 px-3.5 py-1.5 text-xs font-semibold text-amber-200 transition"
+                    className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-1 text-xs font-semibold text-amber-200 transition"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>Submit Your First Bid</span>
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
                   {myActiveBids.map((bid) => (
                     <div
                       key={`${bid.category}-${bid.itemName}`}
-                      className="rounded border border-slate-800 bg-[#060a14] p-3 flex flex-col justify-between gap-2.5"
+                      className="rounded border border-slate-800 bg-[#060a14] px-2.5 py-2 flex flex-col justify-between gap-1.5"
                     >
-                      <div className="space-y-1.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-xs sm:text-sm font-semibold text-white leading-snug">
-                            {bid.itemName}
-                          </span>
-                          <span
-                            className={cx(
-                              "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-mono font-semibold whitespace-nowrap",
-                              bid.rank === 1
-                                ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                                : "border-slate-700 bg-slate-800 text-slate-300"
-                            )}
-                          >
-                            #{bid.rank} / {bid.totalBidders}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 text-[11px]">
+                      <div className="flex items-start justify-between gap-1.5">
+                        <span className="text-xs font-semibold text-white leading-tight truncate" title={bid.itemName}>
+                          {bid.itemName}
+                        </span>
+                        <span
+                          className={cx(
+                            "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-mono font-semibold whitespace-nowrap",
+                            bid.rank === 1
+                              ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                              : "border-slate-700 bg-slate-800 text-slate-300"
+                          )}
+                        >
+                          #{bid.rank} / {bid.totalBidders}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                        <div className="flex items-center gap-1.5">
                           <span
                             className={cx(
                               "rounded border px-1.5 py-0.5 text-[10px] font-semibold",
@@ -536,25 +547,25 @@ export function StandaloneAuctionView({
                             Qty: <strong className="text-slate-200">{bid.qty}</strong>
                           </span>
                         </div>
-                      </div>
 
-                      {bid.requestId ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleCancelBid(bid)}
-                          disabled={cancellingRequestId === bid.requestId}
-                          className="w-full inline-flex items-center justify-center gap-1.5 rounded border border-rose-500/40 bg-rose-950/30 hover:bg-rose-900/40 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 transition cursor-pointer disabled:opacity-50"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>
-                            {cancellingRequestId === bid.requestId
-                              ? "Cancelling..."
-                              : bid.qty > 1
-                                ? "Cancel 1 Unit"
-                                : "Cancel Bid"}
-                          </span>
-                        </button>
-                      ) : null}
+                        {bid.requestId ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelBid(bid)}
+                            disabled={cancellingRequestId === bid.requestId}
+                            className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-950/30 hover:bg-rose-900/40 px-2 py-0.5 text-[10px] font-semibold text-rose-200 transition cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="h-2.5 w-2.5" />
+                            <span>
+                              {cancellingRequestId === bid.requestId
+                                ? "..."
+                                : bid.qty > 1
+                                  ? "Cancel 1u"
+                                  : "Cancel"}
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -562,11 +573,11 @@ export function StandaloneAuctionView({
             </section>
 
             {/* Section 2: Live Guild Auction Queue */}
-            <section className="border border-slate-800 bg-[#090e1c] p-3.5 sm:p-5 rounded-lg space-y-4">
-              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between border-b border-slate-800/80 pb-3.5">
+            <section className="border border-slate-800 bg-[#090e1c] p-3 sm:p-4 rounded-lg space-y-3">
+              <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between border-b border-slate-800/80 pb-2.5">
                 <div>
-                  <h2 className="text-sm sm:text-base font-bold text-white">Live Guild Auction Queue</h2>
-                  <p className="text-xs text-slate-400">
+                  <h2 className="text-xs sm:text-sm font-bold text-white">Live Guild Auction Queue</h2>
+                  <p className="text-[11px] text-slate-400">
                     Browse demand across all Cards, Gear, and Relics ordered by priority and queue time.
                   </p>
                 </div>
@@ -590,7 +601,7 @@ export function StandaloneAuctionView({
                           type="button"
                           onClick={() => setSelectedCategory(cat)}
                           className={cx(
-                            "rounded border px-2.5 py-1 text-xs font-semibold transition cursor-pointer",
+                            "rounded border px-2 py-0.5 text-[11px] font-semibold transition cursor-pointer",
                             selectedCategory === cat
                               ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
                               : "border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200"
@@ -603,7 +614,7 @@ export function StandaloneAuctionView({
                   </div>
 
                   {/* Search Bar */}
-                  <label htmlFor="standalone-auction-search" className="relative w-full sm:w-56">
+                  <label htmlFor="standalone-auction-search" className="relative w-full sm:w-52">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                     <input
                       id="standalone-auction-search"
@@ -613,152 +624,213 @@ export function StandaloneAuctionView({
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Search item or player..."
                       aria-label="Search auction items or bidders"
-                      className="h-8 w-full rounded border border-slate-700 bg-slate-950 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+                      className="h-7 w-full rounded border border-slate-700 bg-slate-950 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
                     />
                   </label>
                 </div>
               </div>
 
               {filteredItems.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-500">
+                <div className="py-8 text-center text-xs text-slate-500">
                   No pending auction items match your filter.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {filteredItems.map((item) => (
-                    <div
-                      key={`${item.category}-${item.itemName}`}
-                      className="rounded-lg border border-slate-800 bg-[#060a14] p-3.5 flex flex-col gap-2.5"
-                    >
-                      <div className="flex items-start justify-between gap-2 border-b border-slate-800/70 pb-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span
-                              className={cx(
-                                "rounded border px-1.5 py-0.5 text-[10px] font-semibold",
-                                CATEGORY_BADGE_STYLES[item.category] || "border-slate-700 bg-slate-800 text-slate-300"
-                              )}
-                            >
-                              {item.category}
-                            </span>
-                            <h3 className="text-xs sm:text-sm font-bold text-white truncate">
-                              {item.itemName}
-                            </h3>
-                          </div>
-                          <p className="mt-1 text-[11px] font-mono text-slate-400">
-                            {item.totalBidders} bidder(s) • {item.totalUnits} total unit(s)
-                          </p>
-                        </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  {filteredItems.map((item) => {
+                    const itemKey = `${item.category}:::${item.itemName}`;
+                    const hasActiveSearch = searchQuery.trim().length > 0;
+                    const isExpanded = !!expandedItems[itemKey] || hasActiveSearch;
+                    const visibleBidders = isExpanded ? item.bidders : item.bidders.slice(0, 5);
+                    const myDeepIndex = !isExpanded
+                      ? item.bidders.findIndex(
+                          (b, i) => i >= 5 && callerIgnSet.has((b.ign || "").trim().toLowerCase())
+                        )
+                      : -1;
+                    const myDeepBidder = myDeepIndex >= 5 ? item.bidders[myDeepIndex] : null;
 
-                        <button
-                          type="button"
-                          onClick={() => openRequestModal(item.category, item.itemName)}
-                          disabled={remainingQuota <= 0}
-                          className="shrink-0 inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-950/30 hover:bg-amber-900/40 px-2 py-1 text-[11px] font-semibold text-amber-200 transition cursor-pointer disabled:opacity-40"
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>Bid</span>
-                        </button>
-                      </div>
-
-                      <ol className="space-y-1.5">
-                        {item.bidders.map((bidder, idx) => {
-                          const isMe = callerIgnSet.has((bidder.ign || "").trim().toLowerCase());
-                          return (
-                            <li
-                              key={`${item.itemName}-${bidder.ign}-${idx}`}
-                              className={cx(
-                                "flex items-center justify-between gap-2 rounded px-2.5 py-1.5 text-xs",
-                                isMe
-                                  ? "border border-emerald-500/40 bg-emerald-950/25 text-emerald-100"
-                                  : idx === 0
-                                    ? "border border-amber-500/25 bg-amber-950/15 text-slate-100"
-                                    : "bg-slate-900/50 text-slate-300"
-                              )}
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
+                    return (
+                      <div
+                        key={itemKey}
+                        className="rounded border border-slate-800 bg-[#060a14] p-2.5 flex flex-col justify-between gap-2 min-w-0"
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
                                 <span
                                   className={cx(
-                                    "font-mono text-[11px] font-bold w-6 shrink-0",
-                                    idx === 0 ? "text-amber-300" : "text-slate-500"
+                                    "shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-semibold",
+                                    CATEGORY_BADGE_STYLES[item.category] ||
+                                      "border-slate-700 bg-slate-800 text-slate-300"
                                   )}
                                 >
-                                  #{idx + 1}
+                                  {item.category}
                                 </span>
-                                <span className="font-medium truncate">{bidder.ign}</span>
-                                {isMe ? (
-                                  <span className="rounded bg-emerald-500/20 border border-emerald-500/40 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-200 shrink-0">
+                                <h3
+                                  className="text-xs font-bold text-white truncate"
+                                  title={item.itemName}
+                                >
+                                  {item.itemName}
+                                </h3>
+                              </div>
+                              <p className="mt-0.5 text-[10px] font-mono text-slate-400">
+                                {item.totalBidders} bidder(s) • {item.totalUnits} total unit(s)
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => openRequestModal(item.category, item.itemName)}
+                              disabled={remainingQuota <= 0}
+                              className="shrink-0 inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-950/30 hover:bg-amber-900/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 transition cursor-pointer disabled:opacity-40"
+                            >
+                              <Plus className="h-2.5 w-2.5" />
+                              <span>Bid</span>
+                            </button>
+                          </div>
+
+                          <ol
+                            className={cx(
+                              "mt-1.5 space-y-1",
+                              isExpanded && item.bidders.length > 8 && "max-h-60 overflow-y-auto pr-1"
+                            )}
+                          >
+                            {visibleBidders.map((bidder, idx) => {
+                              const isMe = callerIgnSet.has((bidder.ign || "").trim().toLowerCase());
+                              return (
+                                <li
+                                  key={`${item.itemName}-${bidder.ign}-${idx}`}
+                                  className={cx(
+                                    "flex items-center justify-between gap-1.5 rounded px-2 py-1 text-[11px]",
+                                    isMe
+                                      ? "border border-emerald-500/40 bg-emerald-950/25 text-emerald-100"
+                                      : idx === 0
+                                        ? "border border-amber-500/25 bg-amber-950/15 text-slate-100"
+                                        : "bg-slate-900/50 text-slate-300"
+                                  )}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className={cx(
+                                        "font-mono text-[10px] font-bold w-5 shrink-0",
+                                        idx === 0 ? "text-amber-300" : "text-slate-500"
+                                      )}
+                                    >
+                                      #{idx + 1}
+                                    </span>
+                                    <span className="font-medium truncate">{bidder.ign}</span>
+                                    {isMe ? (
+                                      <span className="rounded bg-emerald-500/20 border border-emerald-500/40 px-1 py-0 text-[9px] font-semibold text-emerald-200 shrink-0">
+                                        You
+                                      </span>
+                                    ) : null}
+                                    {bidder.isPriority && bidder.priorityRank ? (
+                                      <span className="rounded bg-amber-500/15 border border-amber-500/40 px-1 py-0 text-[9px] font-mono font-semibold text-amber-200 shrink-0">
+                                        Prio #{bidder.priorityRank}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                                    {bidder.qty}u
+                                  </span>
+                                </li>
+                              );
+                            })}
+
+                            {myDeepBidder ? (
+                              <li className="flex items-center justify-between gap-1.5 rounded border border-emerald-500/40 bg-emerald-950/25 px-2 py-1 text-[11px] text-emerald-100">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-mono text-[10px] font-bold w-5 shrink-0 text-emerald-300">
+                                    #{myDeepIndex + 1}
+                                  </span>
+                                  <span className="font-medium truncate">{myDeepBidder.ign}</span>
+                                  <span className="rounded bg-emerald-500/20 border border-emerald-500/40 px-1 py-0 text-[9px] font-semibold text-emerald-200 shrink-0">
                                     You
                                   </span>
-                                ) : null}
-                                {bidder.isPriority && bidder.priorityRank ? (
-                                  <span className="rounded bg-amber-500/15 border border-amber-500/40 px-1.5 py-0.2 text-[10px] font-mono font-semibold text-amber-200 shrink-0">
-                                    Prio #{bidder.priorityRank}
-                                  </span>
-                                ) : null}
-                              </div>
-                              <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                                {bidder.qty}u
-                              </span>
-                            </li>
-                          );
-                        })}
-                      </ol>
-                    </div>
-                  ))}
+                                </div>
+                                <span className="font-mono text-[10px] text-emerald-200 shrink-0">
+                                  {myDeepBidder.qty}u
+                                </span>
+                              </li>
+                            ) : null}
+                          </ol>
+                        </div>
+
+                        {item.bidders.length > 5 && !hasActiveSearch ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandItem(itemKey)}
+                            className="flex w-full items-center justify-center gap-1 rounded border border-slate-800 bg-slate-900/40 py-1 text-[11px] font-semibold text-slate-400 hover:border-slate-700 hover:text-slate-200 transition cursor-pointer"
+                          >
+                            <span>
+                              {isExpanded
+                                ? "Show less"
+                                : `Show all ${item.bidders.length} bidders (+${item.bidders.length - 5} more)`}
+                            </span>
+                            <ChevronDown
+                              className={cx(
+                                "h-3 w-3 transition-transform duration-150",
+                                isExpanded && "rotate-180"
+                              )}
+                            />
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
 
             {/* Section 3: Read-Only Category Priority Lists (Only rendered when server sends officer priority payload) */}
             {queueData?.priorities ? (
-              <section className="border border-slate-800 bg-[#090e1c] p-3.5 sm:p-5 rounded-lg space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-800/80 pb-3">
+              <section className="border border-slate-800 bg-[#090e1c] p-3 sm:p-4 rounded-lg space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-800/80 pb-2">
                   <div>
-                    <h2 className="text-sm sm:text-base font-bold text-white">
+                    <h2 className="text-xs sm:text-sm font-bold text-white">
                       Category Priority Lists (Read-Only)
                     </h2>
-                    <p className="text-xs text-slate-400">
+                    <p className="text-[11px] text-slate-400">
                       To reorder priority lists or award items, open the main Admin Dashboard via Portal.
                     </p>
                   </div>
                   <Link
                     href="/"
-                    className="self-start sm:self-auto rounded border border-blue-500/40 bg-blue-950/30 hover:bg-blue-900/40 px-3 py-1 text-xs font-semibold text-blue-200 transition"
+                    className="self-start sm:self-auto rounded border border-blue-500/40 bg-blue-950/30 hover:bg-blue-900/40 px-2.5 py-1 text-[11px] font-semibold text-blue-200 transition"
                   >
                     Open Admin Dashboard
                   </Link>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                   {(["Card", "Relic", "Gear"] as const).map((cat) => {
                     const list = queueData.priorities?.[cat] || [];
                     return (
                       <div
                         key={cat}
-                        className="rounded border border-slate-800 bg-[#060a14] p-3 space-y-2"
+                        className="rounded border border-slate-800 bg-[#060a14] p-2.5 space-y-1.5"
                       >
                         <div className="flex items-center justify-between">
                           <span
                             className={cx(
-                              "rounded border px-2 py-0.5 text-[11px] font-semibold",
+                              "rounded border px-1.5 py-0.5 text-[10px] font-semibold",
                               CATEGORY_BADGE_STYLES[cat]
                             )}
                           >
                             {cat} Priority
                           </span>
-                          <span className="text-[11px] font-mono text-slate-500">{list.length}</span>
+                          <span className="text-[10px] font-mono text-slate-500">{list.length}</span>
                         </div>
                         {list.length === 0 ? (
-                          <p className="text-xs text-slate-500 py-2">No priority members listed.</p>
+                          <p className="text-[11px] text-slate-500 py-1.5">No priority members listed.</p>
                         ) : (
-                          <ol className="space-y-1 text-xs">
+                          <ol className="space-y-1 text-[11px] max-h-48 overflow-y-auto pr-1">
                             {list.map((ign, idx) => (
                               <li
                                 key={`${cat}-${ign}-${idx}`}
-                                className="flex items-center gap-2 rounded bg-slate-900/60 px-2 py-1 text-slate-200"
+                                className="flex items-center gap-1.5 rounded bg-slate-900/60 px-2 py-0.5 text-slate-200"
                               >
-                                <span className="font-mono text-[10px] text-amber-300 w-5">
+                                <span className="font-mono text-[10px] text-amber-300 w-5 shrink-0">
                                   #{idx + 1}
                                 </span>
                                 <span className="truncate">{ign}</span>
@@ -774,18 +846,18 @@ export function StandaloneAuctionView({
             ) : null}
 
             {/* Section 4: Recent Awards */}
-            <section className="border border-slate-800 bg-[#090e1c] p-3.5 sm:p-5 rounded-lg space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-800/80 pb-3">
-                <div className="flex items-center gap-2">
-                  <Trophy className="h-4 w-4 text-amber-400" />
-                  <h2 className="text-sm sm:text-base font-bold text-white">Loot Award History</h2>
+            <section className="border border-slate-800 bg-[#090e1c] p-3 sm:p-4 rounded-lg space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-800/80 pb-2">
+                <div className="flex items-center gap-1.5">
+                  <Trophy className="h-3.5 w-3.5 text-amber-400" />
+                  <h2 className="text-xs sm:text-sm font-bold text-white">Loot Award History</h2>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setAwardsTab("mine")}
                     className={cx(
-                      "rounded border px-2.5 py-1 text-xs font-semibold transition cursor-pointer",
+                      "rounded border px-2 py-0.5 text-[11px] font-semibold transition cursor-pointer",
                       awardsTab === "mine"
                         ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-200"
                         : "border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200"
@@ -797,7 +869,7 @@ export function StandaloneAuctionView({
                     type="button"
                     onClick={() => setAwardsTab("guild")}
                     className={cx(
-                      "rounded border px-2.5 py-1 text-xs font-semibold transition cursor-pointer",
+                      "rounded border px-2 py-0.5 text-[11px] font-semibold transition cursor-pointer",
                       awardsTab === "guild"
                         ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
                         : "border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200"
@@ -809,31 +881,31 @@ export function StandaloneAuctionView({
               </div>
 
               {displayedAwards.length === 0 ? (
-                <p className="py-6 text-center text-xs text-slate-500">
+                <p className="py-4 text-center text-xs text-slate-500">
                   {awardsTab === "mine"
                     ? "No loot awards recorded for your character yet."
                     : "No recent guild loot awards found."}
                 </p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-800 bg-[#060a14] text-[11px] uppercase text-slate-400">
+                <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="border-b border-slate-800 bg-[#060a14] text-[10px] uppercase text-slate-400 sticky top-0">
                       <tr>
-                        <th className="px-3 py-2">Item</th>
-                        <th className="px-3 py-2">Category</th>
-                        <th className="px-3 py-2">Recipient</th>
-                        <th className="px-3 py-2">Unit</th>
-                        <th className="px-3 py-2 text-right">Awarded</th>
+                        <th className="px-2.5 py-1.5">Item</th>
+                        <th className="px-2.5 py-1.5">Category</th>
+                        <th className="px-2.5 py-1.5">Recipient</th>
+                        <th className="px-2.5 py-1.5">Unit</th>
+                        <th className="px-2.5 py-1.5 text-right">Awarded</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 text-slate-300">
                       {displayedAwards.slice(0, 25).map((award, idx) => (
                         <tr key={`${award.requestId || award.itemName}-${idx}`}>
-                          <td className="px-3 py-2 font-medium text-white">{award.itemName}</td>
-                          <td className="px-3 py-2 text-slate-400">{award.category}</td>
-                          <td className="px-3 py-2 font-medium text-emerald-300">{award.ign}</td>
-                          <td className="px-3 py-2 font-mono">{award.unitLabel || "1/1"}</td>
-                          <td className="px-3 py-2 text-right font-mono text-slate-500">
+                          <td className="px-2.5 py-1.5 font-medium text-white">{award.itemName}</td>
+                          <td className="px-2.5 py-1.5 text-slate-400">{award.category}</td>
+                          <td className="px-2.5 py-1.5 font-medium text-emerald-300">{award.ign}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{award.unitLabel || "1/1"}</td>
+                          <td className="px-2.5 py-1.5 text-right font-mono text-slate-500">
                             {formatAwardTimestamp(award.timestamp)}
                           </td>
                         </tr>
