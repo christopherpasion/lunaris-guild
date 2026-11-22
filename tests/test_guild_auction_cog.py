@@ -447,3 +447,62 @@ def test_ensure_sticky_send_first_silent_and_suppresses_self_delete_event(auctio
             mock_retrigger.assert_not_called()
 
     asyncio.run(_test())
+
+
+def test_auction_queue_view_uses_single_icon_free_website_link_button():
+    """AuctionQueueView displays a single icon-free link button to /auction."""
+    async def _test():
+        with patch("config.WEB_URL", "https://www.lunaris-guild.online"):
+            view = AuctionQueueView()
+            assert len(view.children) == 1
+            btn = view.children[0]
+            assert isinstance(btn, discord.ui.Button)
+            assert btn.style == discord.ButtonStyle.link
+            assert btn.label == "Open Guild Auction Website"
+            assert btn.url == "https://www.lunaris-guild.online/auction"
+            assert btn.emoji is None
+
+    asyncio.run(_test())
+
+
+def test_ensure_sticky_upgrades_legacy_4_button_sticky_in_place(auction_cog):
+    """ensure_sticky edits an existing legacy 4-button sticky in-place to the 1-button /auction link view."""
+    async def _test():
+        legacy_buttons = [
+            MagicMock(custom_id=f"auction_queue_btn_{c}", url=None, emoji="🎴", label=c)
+            for c in ("card", "gear", "relic", "my_bids")
+        ]
+        legacy_row = MagicMock(children=legacy_buttons)
+
+        legacy_sticky = MagicMock()
+        legacy_sticky.id = 5050
+        legacy_sticky.author = MagicMock(id=auction_cog.bot.user.id, bot=True)
+        legacy_sticky.embeds = [discord.Embed(title="🎴 LUNARIS GUILD AUCTION REQUESTS")]
+        legacy_sticky.components = [legacy_row]
+        legacy_sticky.edit = AsyncMock()
+
+        channel = MagicMock()
+        channel.id = 1556068360784191588
+        channel.send = AsyncMock()
+
+        async def fake_history(limit=1):
+            yield legacy_sticky
+
+        channel.history = fake_history
+
+        with patch("config.WEB_URL", "https://www.lunaris-guild.online"), \
+             patch("database.get_setting", return_value="5050"), \
+             patch("database.set_setting") as mock_set:
+            await auction_cog.ensure_sticky(channel)
+
+        channel.send.assert_not_called()
+        legacy_sticky.edit.assert_awaited_once()
+        edit_kwargs = legacy_sticky.edit.call_args[1]
+        assert isinstance(edit_kwargs["view"], AuctionQueueView)
+        assert len(edit_kwargs["view"].children) == 1
+        assert edit_kwargs["view"].children[0].url == "https://www.lunaris-guild.online/auction"
+        assert edit_kwargs["view"].children[0].emoji is None
+        mock_set.assert_called_with("guild_auction_sticky_msg_id", "5050")
+
+    asyncio.run(_test())
+

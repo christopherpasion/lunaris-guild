@@ -427,42 +427,15 @@ class AuctionQueueView(ResilientView):
     def __init__(self, cog: Optional["GuildAuction"] = None):
         super().__init__(timeout=None)
         self.cog = cog
-
-    @discord.ui.button(
-        label="Cards Queue",
-        emoji="🎴",
-        style=discord.ButtonStyle.primary,
-        custom_id="auction_queue_btn_card"
-    )
-    async def view_card_queue(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._launch_ephemeral_panel(interaction, "Card")
-
-    @discord.ui.button(
-        label="Gear Queue",
-        emoji="⚔️",
-        style=discord.ButtonStyle.primary,
-        custom_id="auction_queue_btn_gear"
-    )
-    async def view_gear_queue(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._launch_ephemeral_panel(interaction, "Gear")
-
-    @discord.ui.button(
-        label="Relics Queue",
-        emoji="🏺",
-        style=discord.ButtonStyle.primary,
-        custom_id="auction_queue_btn_relic"
-    )
-    async def view_relic_queue(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._launch_ephemeral_panel(interaction, "Relic")
-
-    @discord.ui.button(
-        label="My Bids",
-        emoji="📋",
-        style=discord.ButtonStyle.success,
-        custom_id="auction_queue_btn_my_bids"
-    )
-    async def view_my_bids(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._launch_ephemeral_panel(interaction, "My Bids")
+        web_url = getattr(config, "WEB_URL", "https://www.lunaris-guild.online").rstrip("/")
+        self.add_item(
+            discord.ui.Button(
+                label="Open Guild Auction Website",
+                style=discord.ButtonStyle.link,
+                url=f"{web_url}/auction",
+                row=0,
+            )
+        )
 
     async def _launch_ephemeral_panel(self, interaction: discord.Interaction, tab: str):
         cog = self.cog or interaction.client.get_cog("GuildAuction")
@@ -1383,12 +1356,15 @@ class GuildAuction(commands.Cog):
             logger.error(f"Error during auction catch-up scan: {e}")
 
     def build_sticky_embed(self) -> discord.Embed:
+        web_url = getattr(config, "WEB_URL", "https://www.lunaris-guild.online").rstrip("/")
+        auction_url = f"{web_url}/auction"
         embed = discord.Embed(
-            title="🎴 LUNARIS GUILD AUCTION REQUESTS",
+            title="LUNARIS GUILD AUCTION REQUESTS",
             description=(
-                "Submit your loot requests below using the strict template format.\n"
-                "**Do not write your IGN** — your registered in-game name is mapped automatically from your Discord account.\n\n"
-                "### 📝 Post Template\n"
+                f"Use the **Guild Auction Website** to view live **Cards**, **Gear**, and **Relics** queues, submit bids, and manage or cancel your active requests:\n"
+                f"**{auction_url}**\n\n"
+                "### Discord Fallback Template\n"
+                "Prefer posting here? Follow the strict 3-line template below (**do not write your IGN** — it is mapped automatically from your Discord account):\n"
                 "```yaml\n"
                 "Category: Card\n"
                 "Item: Orc Hero Card\n"
@@ -1400,13 +1376,11 @@ class GuildAuction(commands.Cog):
                 "Item: Luminous Aegis: Divine\n"
                 "Qty: 1\n"
                 "```\n"
-                "### 📌 Rules & Guidelines\n"
+                "### Rules & Guidelines\n"
                 "• **Allowed Categories**: `Gear`, `Card`, `Relic` *(All other items are Free-For-All and will not be recorded)*\n"
                 "• **Relics Require Tier**: Must specify tier (e.g. `Luminous Aegis: Divine`, `Blade of Ruin: Divine`, `Eternal Strings: Sage`)\n"
-                "• **Quantity**: Whole number between `1` and `10` per item block.\n"
-                "• **Multiple Items**: Repeat the 3 lines (`Category:`, `Item:`, `Qty:`) to request multiple items in one message.\n"
-                "• **Status**: Tracked in the Guild Auction ledger. Officers mark status as **Awarded**.\n"
-                "• **Changes & Cancellations**: Editing messages is disabled to preserve queue order. Use **📋 My Bids** below to cancel individual items, or delete your post and submit a new one.\n"
+                "• **Quantity**: Whole number between `1` and `10` per Discord block (`1`–`5` per website submission).\n"
+                "• **Changes & Cancellations**: Editing Discord bid messages is disabled to preserve queue order. Cancel individual items on the website or delete your Discord post to resubmit.\n"
                 "• **Limit**: Up to 20 pending units per member."
             ),
             color=0xD4AF37  # Classic gold
@@ -1417,7 +1391,7 @@ class GuildAuction(commands.Cog):
     def _is_sticky_message(self, message: Any) -> bool:
         """
         Structurally identifies the Guild Auction sticky ledger message by stored ID,
-        embed title signature, or persistent queue button custom_ids.
+        embed title signature, or persistent auction link/queue button signature.
         Safe even when Discord delivers MESSAGE_CREATE before channel.send() resolves.
         """
         if message is None:
@@ -1434,7 +1408,8 @@ class GuildAuction(commands.Cog):
         for row in (getattr(message, "components", None) or []):
             for child in (getattr(row, "children", None) or []):
                 cid = str(getattr(child, "custom_id", None) or "")
-                if cid.startswith("auction_queue_btn_"):
+                url = str(getattr(child, "url", None) or "").rstrip("/")
+                if cid.startswith("auction_queue_btn_") or url.endswith("/auction"):
                     return True
         return False
 
@@ -1484,18 +1459,29 @@ class GuildAuction(commands.Cog):
             try:
                 bot_uid = getattr(self.bot.user, "id", None)
 
-                # 1. Check if the most recent message in the channel is ALREADY the sticky with all 4 buttons
+                # 1. Check if the most recent message in the channel is ALREADY the sticky with the website link button
                 last_msgs = [m async for m in channel.history(limit=1)]
                 if (
                     last_msgs
                     and getattr(last_msgs[0].author, "id", None) == bot_uid
                     and self._is_sticky_message(last_msgs[0])
                 ):
-                    num_buttons = sum(len(row.children) for row in last_msgs[0].components) if last_msgs[0].components else 0
-                    if num_buttons == 4:
+                    expected_url = f"{getattr(config, 'WEB_URL', 'https://www.lunaris-guild.online').rstrip('/')}/auction"
+                    all_children = [
+                        child
+                        for row in (last_msgs[0].components or [])
+                        for child in (getattr(row, "children", None) or [])
+                    ]
+                    is_current_website_sticky = (
+                        len(all_children) == 1
+                        and str(getattr(all_children[0], "url", None) or "").rstrip("/") == expected_url
+                        and getattr(all_children[0], "emoji", None) is None
+                        and str(getattr(all_children[0], "label", None) or "") == "Open Guild Auction Website"
+                    )
+                    if is_current_website_sticky:
                         database.set_setting("guild_auction_sticky_msg_id", str(last_msgs[0].id))
                         return
-                    # If existing sticky has fewer buttons (e.g. 3), update it in-place
+                    # Upgrade legacy 4-button sticky in-place to the clean website link button
                     await last_msgs[0].edit(embed=self.build_sticky_embed(), view=AuctionQueueView(self))
                     database.set_setting("guild_auction_sticky_msg_id", str(last_msgs[0].id))
                     return
