@@ -2312,7 +2312,7 @@ def get_all_active_members_sql(guild_id: Optional[str] = None) -> List[Dict[str,
             cur.execute(
                 """
                 SELECT id, ign, discord_id, discord_name, main_class, role, build_type,
-                       has_ultimate, join_date, previous_igns, updated_at
+                       has_ultimate, has_hydra, has_skel_worker, join_date, previous_igns, updated_at
                 FROM public.members
                 WHERE guild_id = %s AND status = 'Active'
                 ORDER BY ign ASC
@@ -2331,9 +2331,11 @@ def get_all_active_members_sql(guild_id: Optional[str] = None) -> List[Dict[str,
                     "role": str(r[5]).strip() if r[5] else "DPS",
                     "build_type": str(r[6]).strip() if r[6] else "",
                     "has_ultimate": bool(r[7]),
-                    "join_date": str(r[8]) if r[8] else None,
-                    "previous_igns": list(r[9]) if r[9] else [],
-                    "updated_at": r[10].isoformat() if r[10] else None
+                    "has_hydra": bool(r[8]),
+                    "has_skel_worker": bool(r[9]),
+                    "join_date": str(r[10]) if r[10] else None,
+                    "previous_igns": list(r[11]) if r[11] else [],
+                    "updated_at": r[12].isoformat() if r[12] else None
                 })
             return members
     finally:

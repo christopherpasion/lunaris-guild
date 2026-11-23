@@ -118,15 +118,35 @@ def are_gear_scores_equal(sheet_val: Any, sql_val: Any) -> bool:
         return False
 
 
+def _parse_sheet_bool(cell_val: Any) -> bool:
+    if isinstance(cell_val, bool):
+        return cell_val
+    return str(cell_val or "").strip().upper() in ("TRUE", "YES", "1")
+
+
+def _build_card_census_checkboxes(has_hydra: bool, has_skel_worker: bool) -> List[bool]:
+    """
+    Canonical Option B boolean checkbox mapping for DB columns AE:AH
+    ('Hydra', 'Skel Worker', 'Both', 'None') matching services/sheets.py.
+    """
+    if has_hydra and has_skel_worker:
+        return [True, True, True, False]
+    if has_hydra:
+        return [True, False, False, False]
+    if has_skel_worker:
+        return [False, True, False, False]
+    return [False, False, False, True]
+
+
 def _build_member_extra_stat_updates(
     mem_id: Optional[str],
     target_row: int,
-    approved_stats_map: Optional[Dict[str, Any]],
+    approved_stats_map: Optional[Dict[str, Dict[str, Any]]],
     active_sql_members: List[Dict[str, Any]],
     sheet_rows: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Build full approved stat, build_type, ultimate, and card cell updates for a DB row."""
-    if not mem_id or not hasattr(sheets, "_build_member_stats_cell_updates"):
+    if not mem_id:
         return []
     st_record = (
         approved_stats_map.get(mem_id)
@@ -138,11 +158,15 @@ def _build_member_extra_stat_updates(
         )
     )
     st_dict = (st_record or {}).get("stats") or {}
-    extra_updates = [
-        u
-        for u in sheets._build_member_stats_cell_updates(st_dict, target_row)
-        if u.get("range") not in {f"B{target_row}", f"C{target_row}"}
-    ]
+    extra_updates = (
+        [
+            u
+            for u in sheets._build_member_stats_cell_updates(st_dict, target_row)
+            if u.get("range") not in {f"B{target_row}", f"C{target_row}"}
+        ]
+        if hasattr(sheets, "_build_member_stats_cell_updates")
+        else []
+    )
     sql_m = next((m for m in (active_sql_members or []) if m.get("id") == mem_id), None)
     if isinstance(sql_m, dict):
         build_val = str(sql_m.get("build_type") or "").strip()
@@ -152,36 +176,20 @@ def _build_member_extra_stat_updates(
                 "values": [[sheets.sanitize_sheet_cell_text(build_val)]],
             })
         if sql_m.get("has_ultimate") is not None:
+            has_ult = bool(sql_m.get("has_ultimate"))
             extra_updates.append({
-                "range": f"AC{target_row}",
-                "values": [[bool(sql_m.get("has_ultimate"))]],
+                "range": f"AC{target_row}:AD{target_row}",
+                "values": [[has_ult, "YES" if has_ult else "NO"]],
             })
-        if sql_m.get("has_hydra") or sql_m.get("has_skel_worker"):
-            raw_full = (
-                sheet_rows[target_row - 2].get("full_row", [])
-                if sheet_rows and 0 <= target_row - 2 < len(sheet_rows)
-                else []
+        if "has_hydra" in sql_m or "has_skel_worker" in sql_m:
+            card_checkboxes = _build_card_census_checkboxes(
+                bool(sql_m.get("has_hydra")),
+                bool(sql_m.get("has_skel_worker")),
             )
-            existing_cards = [
-                str(c).strip()
-                for c in raw_full[30:34]
-                if str(c).strip() and str(c).strip().upper() != "FALSE"
-            ]
-            cards_updated = False
-            if sql_m.get("has_hydra") and not any("hydra" in c.lower() for c in existing_cards):
-                existing_cards.append("Hydra")
-                cards_updated = True
-            if sql_m.get("has_skel_worker") and not any(
-                "skeleton" in c.lower() or "skel" in c.lower() for c in existing_cards
-            ):
-                existing_cards.append("Skeleton Worker")
-                cards_updated = True
-            if cards_updated:
-                padded_cards = (existing_cards + ["", "", "", ""])[:4]
-                extra_updates.append({
-                    "range": f"AE{target_row}:AH{target_row}",
-                    "values": [padded_cards],
-                })
+            extra_updates.append({
+                "range": f"AE{target_row}:AH{target_row}",
+                "values": [card_checkboxes],
+            })
     return extra_updates
 
 
@@ -676,28 +684,55 @@ class RosterReconciler:
                 approved_stats = approved_stats_map.get(member_id)
             else:
                 approved_stats = supabase_service.get_approved_member_stats(member_id)
+
+            diffs = {}
             if approved_stats and approved_stats.get("stats"):
                 st = approved_stats["stats"]
-                # Compare Gear Rating (Col C), Class (Col B), Role (Col G)
+                # Compare Gear Rating (Col C), Class (Col B)
                 sql_gear = str(st.get("gearRating") or st.get("gear_rating") or st.get("score") or "").strip()
                 sql_class = sql_m.get("class", "").strip()
                 sheet_gear = sm.get("gear_rating", "").strip()
                 sheet_class = sm.get("class", "").strip()
 
-                diffs = {}
                 if sql_gear or sheet_gear:
                     if not are_gear_scores_equal(sheet_gear, sql_gear):
                         diffs["gear_rating"] = {"sheet": sheet_gear, "sql": sql_gear}
                 if sql_class and sheet_class and sql_class.lower() != sheet_class.lower():
                     diffs["class"] = {"sheet": sheet_class, "sql": sql_class}
 
-                if diffs:
-                    stat_discrepancies.append({
-                        "row": sm["row"],
-                        "ign": sm["ign"],
-                        "member_id": member_id,
-                        "differences": diffs,
-                    })
+            # Compare Ultimate Skill (AC/AD) & Card Census Checkboxes (AE:AH)
+            full_row = sm.get("full_row") or []
+            if "has_ultimate" in sql_m and sql_m.get("has_ultimate") is not None:
+                sql_ult = bool(sql_m.get("has_ultimate"))
+                if len(full_row) > 28 or sql_ult:
+                    sheet_ult = _parse_sheet_bool(full_row[28]) if len(full_row) > 28 else False
+                    sheet_ult_resp = str(full_row[29]).strip().upper() if len(full_row) > 29 else ""
+                    expected_ult_resp = "YES" if sql_ult else "NO"
+                    if sheet_ult != sql_ult or (len(full_row) > 29 and sheet_ult_resp != expected_ult_resp):
+                        diffs["has_ultimate"] = {"sheet": sheet_ult, "sql": sql_ult}
+
+            if "has_hydra" in sql_m or "has_skel_worker" in sql_m:
+                sql_hydra = bool(sql_m.get("has_hydra"))
+                sql_skel = bool(sql_m.get("has_skel_worker"))
+                expected_cards = _build_card_census_checkboxes(sql_hydra, sql_skel)
+                if len(full_row) > 30 or sql_hydra or sql_skel:
+                    sheet_cards = [
+                        _parse_sheet_bool(full_row[i]) if len(full_row) > i else False
+                        for i in range(30, 34)
+                    ]
+                    if sheet_cards != expected_cards:
+                        diffs["card_census"] = {
+                            "sheet": sheet_cards,
+                            "sql": expected_cards,
+                        }
+
+            if diffs:
+                stat_discrepancies.append({
+                    "row": sm["row"],
+                    "ign": sm["ign"],
+                    "member_id": member_id,
+                    "differences": diffs,
+                })
 
         # 7. Compile Reconciliation Plan
         planned_actions: List[Dict[str, Any]] = []

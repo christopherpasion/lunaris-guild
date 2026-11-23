@@ -866,3 +866,81 @@ def test_46_sync_role_members_to_tab_expands_pending_summary_past_row_150():
     assert len(update_kwargs["values"]) == 154
 
 
+def test_47_reconcile_syncs_ultimate_hydra_skel_checkboxes_on_and_off():
+    """Verify SQL->Sheet reconciliation detects and writes AC:AD (Ultimate) and AE:AH (Option B booleans) both ON and OFF."""
+    from services.roster_reconciliation import (
+        _build_card_census_checkboxes,
+        _build_member_extra_stat_updates,
+    )
+
+    assert _build_card_census_checkboxes(True, True) == [True, True, True, False]
+    assert _build_card_census_checkboxes(True, False) == [True, False, False, False]
+    assert _build_card_census_checkboxes(False, True) == [False, True, False, False]
+    assert _build_card_census_checkboxes(False, False) == [False, False, False, True]
+
+    # Build 34-column sheet row where AC=FALSE, AD=NO, AE:AH=[FALSE, FALSE, FALSE, TRUE]
+    row_member1 = ["Member1", "High Wizard", "75000"] + [""] * 25 + ["FALSE", "NO", "FALSE", "FALSE", "FALSE", "TRUE"]
+    # Build 34-column sheet row where Member2 currently has Ultimate+Both ON in Sheet, but toggled OFF in SQL
+    row_member2 = ["Member2", "Sniper", "80000"] + [""] * 25 + ["TRUE", "YES", "TRUE", "TRUE", "TRUE", "FALSE"]
+    mock_db = [row_member1, row_member2]
+
+    mock_active = [
+        {
+            "id": "uuid-1",
+            "ign": "Member1",
+            "class": "High Wizard",
+            "has_ultimate": True,
+            "has_hydra": True,
+            "has_skel_worker": False,
+            "previous_igns": [],
+        },
+        {
+            "id": "uuid-2",
+            "ign": "Member2",
+            "class": "Sniper",
+            "has_ultimate": False,
+            "has_hydra": False,
+            "has_skel_worker": False,
+            "previous_igns": [],
+        },
+    ]
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", True), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 2, "is_full": False}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.sheets.get_gspread_client") as mock_client, \
+         patch("services.sheets.sort_db_roster_by_gear_rating", return_value=True):
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(return_value=ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        assert res["success"] is True
+        assert len(res["stat_discrepancies"]) == 2
+        sent_updates = {
+            entry["range"]: entry["values"]
+            for call in ws.batch_update.call_args_list
+            for entry in call[0][0]
+        }
+        # Member1 (Row 2): Ultimate ON + Hydra ON
+        assert sent_updates["AC2:AD2"] == [[True, "YES"]]
+        assert sent_updates["AE2:AH2"] == [[True, False, False, False]]
+        # Member2 (Row 3): Ultimate OFF + Cards OFF (None checkbox True)
+        assert sent_updates["AC3:AD3"] == [[False, "NO"]]
+        assert sent_updates["AE3:AH3"] == [[False, False, False, True]]
+
+    # Also verify helper directly handles both ON and OFF
+    updates = _build_member_extra_stat_updates("uuid-1", 2, {}, mock_active)
+    by_range = {u["range"]: u["values"] for u in updates}
+    assert by_range["AC2:AD2"] == [[True, "YES"]]
+    assert by_range["AE2:AH2"] == [[True, False, False, False]]
+
+
+

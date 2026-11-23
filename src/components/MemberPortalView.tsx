@@ -830,6 +830,8 @@ export function MemberPortalView({
   const [editedHasHydra, setEditedHasHydra] = useState<boolean>(() => Boolean(currentMember?.hasHydra));
   const [editedHasSkelWorker, setEditedHasSkelWorker] = useState<boolean>(() => Boolean(currentMember?.hasSkelWorker));
   const [editedCensusResponse, setEditedCensusResponse] = useState<string>(() => currentMember?.censusResponse || "");
+  const [togglingCapability, setTogglingCapability] = useState<"hasUltimate" | "hasHydra" | "hasSkelWorker" | null>(null);
+  const [quickToggleError, setQuickToggleError] = useState<string | null>(null);
   const [modalActiveTab, setModalActiveTab] = useState<"core" | "offense" | "defense" | "enhancements">("core");
 
   // Form dirty state & references for lifecycle management (B17-F02, B17-F07)
@@ -1142,6 +1144,86 @@ export function MemberPortalView({
       setStatSaveError(err?.message || "Failed to save stats");
     } finally {
       setIsSavingStats(false);
+    }
+  };
+
+  const handleQuickToggleCapability = async (field: "hasUltimate" | "hasHydra" | "hasSkelWorker") => {
+    if (!canEditStats || togglingCapability || !currentMember) return;
+    const prevValue = Boolean(currentMember[field]);
+    const nextValue = !prevValue;
+    const labelMap: Record<"hasUltimate" | "hasHydra" | "hasSkelWorker", string> = {
+      hasUltimate: "Ultimate Skill",
+      hasHydra: "Hydra Card",
+      hasSkelWorker: "Skel Worker Card"
+    };
+
+    setTogglingCapability(field);
+    setQuickToggleError(null);
+    setStatSuccessMsg(null);
+    try {
+      const isOfficerOrAdmin = user.role === "admin" || user.role === "superadmin";
+      const payload: Record<string, any> = {
+        stats: {},
+        [field]: nextValue
+      };
+      if (isOfficerOrAdmin && currentMember.id) {
+        payload.memberId = currentMember.id;
+      }
+
+      const res = await fetch("/api/member/stats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || `Failed to update ${labelMap[field]}.`);
+      }
+
+      const resolvedUltimate =
+        typeof data.stats?.has_ultimate === "boolean"
+          ? data.stats.has_ultimate
+          : field === "hasUltimate"
+            ? nextValue
+            : Boolean(currentMember.hasUltimate);
+      const resolvedHydra =
+        typeof data.stats?.has_hydra === "boolean"
+          ? data.stats.has_hydra
+          : field === "hasHydra"
+            ? nextValue
+            : Boolean(currentMember.hasHydra);
+      const resolvedSkel =
+        typeof data.stats?.has_skel_worker === "boolean"
+          ? data.stats.has_skel_worker
+          : field === "hasSkelWorker"
+            ? nextValue
+            : Boolean(currentMember.hasSkelWorker);
+
+      setEditedHasUltimate(resolvedUltimate);
+      setEditedHasHydra(resolvedHydra);
+      setEditedHasSkelWorker(resolvedSkel);
+
+      const updatedMember: Member = {
+        ...currentMember,
+        hasUltimate: resolvedUltimate,
+        hasHydra: resolvedHydra,
+        hasSkelWorker: resolvedSkel
+      };
+      onUpdateMember?.(updatedMember);
+
+      const finalVal =
+        field === "hasUltimate"
+          ? resolvedUltimate
+          : field === "hasHydra"
+            ? resolvedHydra
+            : resolvedSkel;
+      setStatSuccessMsg(`${labelMap[field]} updated to ${finalVal ? "Owned / Ready" : "None"}.`);
+      safeTrackActivity("PORTAL_CAPABILITY_TOGGLED", user.ign, { field, value: finalVal });
+      setTimeout(() => setStatSuccessMsg(null), 4000);
+    } catch (err: any) {
+      setQuickToggleError(err?.message || `Failed to update ${labelMap[field]}.`);
+    } finally {
+      setTogglingCapability(null);
     }
   };
 
@@ -2337,37 +2419,67 @@ export function MemberPortalView({
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                          <span
-                            className={cx(
-                              "border px-1.5 py-0.5 text-[9px] font-semibold rounded uppercase tracking-wider",
-                              currentMember?.hasUltimate
-                                ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                                : "border-slate-800 bg-slate-900/60 text-slate-500"
-                            )}
-                          >
-                            Ultimate {currentMember?.hasUltimate ? "✓" : "✗"}
-                          </span>
-                          <span
-                            className={cx(
-                              "border px-1.5 py-0.5 text-[9px] font-semibold rounded uppercase tracking-wider",
-                              currentMember?.hasHydra
-                                ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                                : "border-slate-800 bg-slate-900/60 text-slate-500"
-                            )}
-                          >
-                            Hydra {currentMember?.hasHydra ? "✓" : "✗"}
-                          </span>
-                          <span
-                            className={cx(
-                              "border px-1.5 py-0.5 text-[9px] font-semibold rounded uppercase tracking-wider",
-                              currentMember?.hasSkelWorker
-                                ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                                : "border-slate-800 bg-slate-900/60 text-slate-500"
-                            )}
-                          >
-                            Skel Worker {currentMember?.hasSkelWorker ? "✓" : "✗"}
-                          </span>
+                          {(
+                            [
+                              {
+                                field: "hasUltimate" as const,
+                                label: "Ultimate",
+                                active: Boolean(currentMember?.hasUltimate),
+                                activeClass: "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                              },
+                              {
+                                field: "hasHydra" as const,
+                                label: "Hydra",
+                                active: Boolean(currentMember?.hasHydra),
+                                activeClass: "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                              },
+                              {
+                                field: "hasSkelWorker" as const,
+                                label: "Skel Worker",
+                                active: Boolean(currentMember?.hasSkelWorker),
+                                activeClass: "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                              }
+                            ] as const
+                          ).map(({ field, label, active, activeClass }) =>
+                            canEditStats ? (
+                              <button
+                                key={field}
+                                type="button"
+                                aria-pressed={active}
+                                disabled={togglingCapability !== null}
+                                onClick={() => void handleQuickToggleCapability(field)}
+                                title={`Click to toggle ${label} (${active ? "Owned / Ready" : "None"})`}
+                                className={cx(
+                                  "inline-flex items-center gap-1 border px-1.5 py-0.5 text-[9px] font-semibold rounded uppercase tracking-wider transition cursor-pointer disabled:opacity-60 disabled:cursor-wait",
+                                  active
+                                    ? activeClass
+                                    : "border-slate-700 bg-slate-900/60 text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                                )}
+                              >
+                                <span>
+                                  {togglingCapability === field
+                                    ? `${label} ...`
+                                    : `${label} ${active ? "✓" : "✗"}`}
+                                </span>
+                              </button>
+                            ) : (
+                              <span
+                                key={field}
+                                className={cx(
+                                  "border px-1.5 py-0.5 text-[9px] font-semibold rounded uppercase tracking-wider",
+                                  active
+                                    ? activeClass
+                                    : "border-slate-800 bg-slate-900/60 text-slate-500"
+                                )}
+                              >
+                                {label} {active ? "✓" : "✗"}
+                              </span>
+                            )
+                          )}
                         </div>
+                        {quickToggleError ? (
+                          <p className="text-[10px] text-rose-400 pt-0.5">{quickToggleError}</p>
+                        ) : null}
                       </div>
                     </div>
                   </div>
