@@ -230,8 +230,20 @@ export function GuildImportModal({
   const handleResetResolution = async (csvPlayer?: string, memberId?: string) => {
     const nextCsv = { ...resolutions.csvDecisions };
     const nextMiss = { ...resolutions.missingDecisions };
-    if (csvPlayer) delete nextCsv[csvPlayer];
-    if (memberId) delete nextMiss[memberId];
+    if (csvPlayer) {
+      const existingCsvDec = nextCsv[csvPlayer];
+      if (existingCsvDec?.targetMemberId) {
+        delete nextMiss[existingCsvDec.targetMemberId];
+      }
+      delete nextCsv[csvPlayer];
+    }
+    if (memberId) {
+      const existingMissDec = nextMiss[memberId];
+      if (existingMissDec?.matchedCsvPlayer) {
+        delete nextCsv[existingMissDec.matchedCsvPlayer];
+      }
+      delete nextMiss[memberId];
+    }
 
     const next: ImportResolutions = { csvDecisions: nextCsv, missingDecisions: nextMiss };
     setResolutions(next);
@@ -697,31 +709,85 @@ export function GuildImportModal({
                                 </div>
                               )}
 
-                              {/* Decision Action Buttons */}
-                              <div className="flex items-center gap-2 mt-3 pt-2 border-t border-slate-800/80">
-                                {topCandidate && (
+                              {/* Decision Action Buttons & Manual Change IGN Selector */}
+                              <div className="space-y-2 mt-3 pt-2 border-t border-slate-800/80">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {topCandidate && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResolveRename(rec.player, topCandidate)}
+                                      className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 text-xs rounded-lg transition cursor-pointer"
+                                    >
+                                      <UserCheck className="w-3.5 h-3.5" />
+                                      Rename from {topCandidate.ign}
+                                    </button>
+                                  )}
                                   <button
-                                    onClick={() => handleResolveRename(rec.player, topCandidate)}
-                                    className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 text-xs rounded-lg transition"
+                                    type="button"
+                                    onClick={() => handleResolveNewMember(rec.player)}
+                                    className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg transition flex items-center gap-1 cursor-pointer"
                                   >
-                                    <UserCheck className="w-3.5 h-3.5" />
-                                    Rename from {topCandidate.ign}
+                                    <UserPlus className="w-3.5 h-3.5" />
+                                    New Member
                                   </button>
-                                )}
-                                <button
-                                  onClick={() => handleResolveNewMember(rec.player)}
-                                  className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg transition flex items-center gap-1"
-                                >
-                                  <UserPlus className="w-3.5 h-3.5" />
-                                  New Member
-                                </button>
-                                {isResolved && (
-                                  <button
-                                    onClick={() => handleResetResolution(rec.player)}
-                                    className="px-2 py-1.5 text-slate-400 hover:text-slate-200 text-xs rounded-lg hover:bg-slate-800 transition"
-                                  >
-                                    Reset
-                                  </button>
+                                  {isResolved && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResetResolution(rec.player, rec.resolution?.targetMemberId)}
+                                      className="px-2 py-1.5 text-slate-400 hover:text-slate-200 text-xs rounded-lg hover:bg-slate-800 transition cursor-pointer"
+                                    >
+                                      Reset
+                                    </button>
+                                  )}
+                                </div>
+
+                                {/* Manual Change IGN / Replace Picker for any Missing SQL Member */}
+                                {preview.missingSqlRecords.length > 0 && (
+                                  <div className="flex items-center gap-2">
+                                    <select
+                                      id={`guild-import-change-ign-from-${rec.rowNumber}`}
+                                      name={`guildImportChangeIgnFrom_${rec.rowNumber}`}
+                                      aria-label={`Change IGN from existing member to ${rec.player}`}
+                                      value={rec.resolution?.action === "rename" ? rec.resolution.targetMemberId || "" : ""}
+                                      onChange={(e) => {
+                                        const chosenId = e.target.value;
+                                        if (!chosenId) return;
+                                        const targetSql = preview.missingSqlRecords.find((m) => m.memberId === chosenId);
+                                        if (!targetSql) return;
+                                        void handleResolveRename(rec.player, {
+                                          memberId: targetSql.memberId,
+                                          ign: targetSql.ign,
+                                          mainClass: targetSql.mainClass,
+                                          currentGearScore: targetSql.currentGearScore,
+                                          discordId: targetSql.discordId,
+                                          discordName: targetSql.discordName,
+                                          matchReason: "Manual Operator IGN Change",
+                                          confidence: "high",
+                                        });
+                                      }}
+                                      className="w-full rounded-lg border border-blue-500/30 bg-slate-900/90 px-2.5 py-1.5 text-xs text-blue-200 hover:border-blue-400/60 focus:border-blue-400 focus:outline-none cursor-pointer"
+                                    >
+                                      <option value="">
+                                        ⇄ Change IGN / Replace existing member...
+                                      </option>
+                                      {[...preview.missingSqlRecords]
+                                        .sort((a, b) => {
+                                          const aSame = a.mainClass.toLowerCase() === rec.normalizedClass.toLowerCase() ? 0 : 1;
+                                          const bSame = b.mainClass.toLowerCase() === rec.normalizedClass.toLowerCase() ? 0 : 1;
+                                          if (aSame !== bSame) return aSame - bSame;
+                                          return a.ign.localeCompare(b.ign);
+                                        })
+                                        .map((m) => {
+                                          const isSameClass = m.mainClass.toLowerCase() === rec.normalizedClass.toLowerCase();
+                                          return (
+                                            <option key={m.memberId} value={m.memberId}>
+                                              {m.ign} ({m.mainClass}
+                                              {isSameClass ? " ★ Same Job" : ""} • Gear: {m.currentGearScore.toLocaleString()})
+                                            </option>
+                                          );
+                                        })}
+                                    </select>
+                                  </div>
                                 )}
                               </div>
                             </div>
@@ -743,8 +809,11 @@ export function GuildImportModal({
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {preview.missingSqlRecords.map((m) => {
+                        {preview.missingSqlRecords.map((m, mIdx) => {
                           const isResolved = m.resolution?.action !== "unresolved";
+                          const availableUnmatchedCsv = preview.unmatchedCsvRecords.filter(
+                            (u) => u.resolution?.action !== "rename" || u.resolution?.targetMemberId === m.memberId
+                          );
 
                           return (
                             <div
@@ -783,22 +852,70 @@ export function GuildImportModal({
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-2 mt-3 pt-2 border-t border-slate-800/80">
-                                <button
-                                  onClick={() => handleResolveInactive(m.memberId)}
-                                  className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 text-xs rounded-lg transition"
-                                >
-                                  <UserX className="w-3.5 h-3.5" />
-                                  Mark Proposed Inactive
-                                </button>
-                                {isResolved && (
-                                  <button
-                                    onClick={() => handleResetResolution(undefined, m.memberId)}
-                                    className="px-2 py-1.5 text-slate-400 hover:text-slate-200 text-xs rounded-lg hover:bg-slate-800 transition"
+                              <div className="space-y-2 mt-3 pt-2 border-t border-slate-800/80">
+                                {availableUnmatchedCsv.length > 0 && (
+                                  <select
+                                    id={`guild-import-changed-ign-to-${mIdx}`}
+                                    name={`guildImportChangedIgnTo_${mIdx}`}
+                                    aria-label={`Select new CSV IGN for ${m.ign}`}
+                                    value={m.resolution?.action === "renamed_to_csv" ? m.resolution.matchedCsvPlayer || "" : ""}
+                                    onChange={(e) => {
+                                      const chosenCsvPlayer = e.target.value;
+                                      if (!chosenCsvPlayer) return;
+                                      void handleResolveRename(chosenCsvPlayer, {
+                                        memberId: m.memberId,
+                                        ign: m.ign,
+                                        mainClass: m.mainClass,
+                                        currentGearScore: m.currentGearScore,
+                                        discordId: m.discordId,
+                                        discordName: m.discordName,
+                                        matchReason: "Manual Operator IGN Change",
+                                        confidence: "high",
+                                      });
+                                    }}
+                                    className="w-full rounded-lg border border-blue-500/30 bg-slate-900/90 px-2.5 py-1.5 text-xs text-blue-200 hover:border-blue-400/60 focus:border-blue-400 focus:outline-none cursor-pointer"
                                   >
-                                    Reset
-                                  </button>
+                                    <option value="">
+                                      ⇄ Changed IGN to unmatched CSV player...
+                                    </option>
+                                    {[...availableUnmatchedCsv]
+                                      .sort((a, b) => {
+                                        const aSame = a.normalizedClass.toLowerCase() === m.mainClass.toLowerCase() ? 0 : 1;
+                                        const bSame = b.normalizedClass.toLowerCase() === m.mainClass.toLowerCase() ? 0 : 1;
+                                        if (aSame !== bSame) return aSame - bSame;
+                                        return a.player.localeCompare(b.player);
+                                      })
+                                      .map((u) => {
+                                        const isSameClass = u.normalizedClass.toLowerCase() === m.mainClass.toLowerCase();
+                                        return (
+                                          <option key={u.player} value={u.player}>
+                                            {u.player} ({u.normalizedClass}
+                                            {isSameClass ? " ★ Same Job" : ""} • Gear: {u.gearScore.toLocaleString()})
+                                          </option>
+                                        );
+                                      })}
+                                  </select>
                                 )}
+
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResolveInactive(m.memberId)}
+                                    className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 text-xs rounded-lg transition cursor-pointer"
+                                  >
+                                    <UserX className="w-3.5 h-3.5" />
+                                    Mark Proposed Inactive
+                                  </button>
+                                  {isResolved && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResetResolution(m.resolution?.matchedCsvPlayer, m.memberId)}
+                                      className="px-2 py-1.5 text-slate-400 hover:text-slate-200 text-xs rounded-lg hover:bg-slate-800 transition cursor-pointer"
+                                    >
+                                      Reset
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           );

@@ -467,6 +467,44 @@ export function stripAffixes(name: string): string {
 }
 
 /**
+ * Returns true if two strings of length >= 4 differ by at most 1 edit
+ * (1 substitution, 1 insertion, or 1 deletion — e.g. "vodca" vs "vodka").
+ */
+function isWithinOneEditDistance(a: string, b: string): boolean {
+  if (!a || !b || a.length < 4 || b.length < 4) return false;
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+
+  if (a.length === b.length) {
+    let diffs = 0;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) {
+        diffs++;
+        if (diffs > 1) return false;
+      }
+    }
+    return diffs === 1;
+  }
+
+  const shorter = a.length < b.length ? a : b;
+  const longer = a.length < b.length ? b : a;
+  let i = 0;
+  let j = 0;
+  let skipped = false;
+  while (i < shorter.length && j < longer.length) {
+    if (shorter[i] === longer[j]) {
+      i++;
+      j++;
+    } else {
+      if (skipped) return false;
+      skipped = true;
+      j++;
+    }
+  }
+  return true;
+}
+
+/**
  * Generates candidate suggestions for an unmatched CSV record against missing SQL members.
  */
 export function findCandidateMatches(
@@ -483,6 +521,28 @@ export function findCandidateMatches(
     const normSql = sql.ign.trim().toLowerCase();
     const strippedSql = stripAffixes(sql.ign);
     const classMatch = sql.main_class.trim().toLowerCase() === csvClass.trim().toLowerCase();
+    const isJobDiff = !classMatch;
+
+    // 0. Historical previous_igns match
+    const prevMatch = (sql.previous_igns || []).find((p) => {
+      const cleanP = (p || "").trim().toLowerCase();
+      return cleanP && (cleanP === normCsv || stripAffixes(p) === strippedCsv);
+    });
+    if (prevMatch) {
+      candidates.push({
+        memberId: sql.id,
+        ign: sql.ign,
+        mainClass: sql.main_class,
+        currentGearScore: sql.currentGearScore,
+        discordId: sql.discord_id,
+        discordName: sql.discord_name,
+        matchReason: isJobDiff
+          ? `Matches Previous IGN "${prevMatch}" (${sql.main_class} -> ${csvClass})`
+          : `Matches Previous IGN "${prevMatch}"`,
+        confidence: classMatch ? "high" : "medium",
+      });
+      continue;
+    }
 
     // 1. Case variation exact match
     if (normCsv === normSql) {
@@ -546,14 +606,30 @@ export function findCandidateMatches(
       continue;
     }
 
-    // 5. Substring / Prefix match with possible job change
+    // 4b. 1-character spelling variant (e.g. -VODCA vs -VODKA)
+    if (isWithinOneEditDistance(strippedCsv, strippedSql)) {
+      candidates.push({
+        memberId: sql.id,
+        ign: sql.ign,
+        mainClass: sql.main_class,
+        currentGearScore: sql.currentGearScore,
+        discordId: sql.discord_id,
+        discordName: sql.discord_name,
+        matchReason: isJobDiff
+          ? `1-Character Spelling Variant (${sql.main_class} -> ${csvClass})`
+          : "1-Character Spelling Variant (Same Job)",
+        confidence: classMatch ? "high" : "medium",
+      });
+      continue;
+    }
+
+    // 5. Substring / Prefix match with possible job change (allows 3-char prefix roots like -GIN -> -GINkapitan)
     if (
       (strippedCsv.length >= 4 && strippedSql.includes(strippedCsv)) ||
       (strippedSql.length >= 4 && strippedCsv.includes(strippedSql)) ||
-      (strippedSql.length >= 4 && strippedCsv.startsWith(strippedSql)) ||
-      (strippedCsv.length >= 4 && strippedSql.startsWith(strippedCsv))
+      (strippedSql.length >= 3 && strippedCsv.startsWith(strippedSql)) ||
+      (strippedCsv.length >= 3 && strippedSql.startsWith(strippedCsv))
     ) {
-      const isJobDiff = sql.main_class.trim().toLowerCase() !== csvClass.trim().toLowerCase();
       candidates.push({
         memberId: sql.id,
         ign: sql.ign,

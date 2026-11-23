@@ -464,4 +464,94 @@ Aeridea,High Priest,Trailblazer I,72000
     expect(modalSrc).toContain('from "@/src/lib/title-utils"');
     expect(modalSrc).toContain('import type {');
   });
+
+  it("17. auto-suggests -GIN for -GINkapitan (3-char root) and -VODKA for -VODCA (1-char edit distance), and supports manual Change IGN mapping for completely new IGNs like FuckLuckQuit", () => {
+    const mockSql: SqlMemberSnapshot[] = [
+      {
+        id: "uuid-gin",
+        ign: "-GIN",
+        main_class: "High Priest",
+        role: "Healer",
+        status: "Active",
+        discord_id: "1001",
+        discord_name: "gin_user",
+        previous_igns: [],
+        currentGearScore: 67500,
+      },
+      {
+        id: "uuid-vodka",
+        ign: "-VODKA",
+        main_class: "Creator",
+        role: "DPS",
+        status: "Active",
+        discord_id: "1002",
+        discord_name: "vodka_user",
+        previous_igns: [],
+        currentGearScore: 64900,
+      },
+      {
+        id: "uuid-stalker",
+        ign: "OldStalkerName",
+        main_class: "Stalker",
+        role: "DPS",
+        status: "Active",
+        discord_id: "1003",
+        discord_name: "stalker_user",
+        previous_igns: ["AncientName"],
+        currentGearScore: 85000,
+      },
+    ];
+
+    const ginSuggestions = findCandidateMatches("-GINkapitan", "High Priest", 68008, mockSql);
+    expect(ginSuggestions[0]?.ign).toBe("-GIN");
+
+    const vodcaSuggestions = findCandidateMatches("-VODCA", "Creator", 65309, mockSql);
+    expect(vodcaSuggestions[0]?.ign).toBe("-VODKA");
+
+    const prevIgnSuggestions = findCandidateMatches("AncientName", "Stalker", 86315, mockSql);
+    expect(prevIgnSuggestions[0]?.ign).toBe("OldStalkerName");
+    expect(prevIgnSuggestions[0]?.confidence).toBe("high");
+
+    // Verify manual Change IGN resolution for a completely different IGN ("FuckLuckQuit" -> "OldStalkerName")
+    const testCsv = `Player,Class,Title,Gear Score
+-GINkapitan,High Priest,Pathfinder V,68008
+-VODCA,Creator,Trailblazer I,65309
+FuckLuckQuit,Stalker,Trailblazer III,86315
+`;
+    const buf = Buffer.from(testCsv, "utf8");
+    const { records, fileInfo } = parseOfficialGuildExport(buf, "renames.csv");
+    const manualResolutions: ImportResolutions = {
+      csvDecisions: {
+        "-GINkapitan": { action: "rename", csvPlayer: "-GINkapitan", targetMemberId: "uuid-gin" },
+        "-VODCA": { action: "rename", csvPlayer: "-VODCA", targetMemberId: "uuid-vodka" },
+        "FuckLuckQuit": { action: "rename", csvPlayer: "FuckLuckQuit", targetMemberId: "uuid-stalker" },
+      },
+      missingDecisions: {
+        "uuid-gin": { action: "renamed_to_csv", memberId: "uuid-gin", matchedCsvPlayer: "-GINkapitan" },
+        "uuid-vodka": { action: "renamed_to_csv", memberId: "uuid-vodka", matchedCsvPlayer: "-VODCA" },
+        "uuid-stalker": { action: "renamed_to_csv", memberId: "uuid-stalker", matchedCsvPlayer: "FuckLuckQuit" },
+      },
+    };
+    const preview = compareExportWithSql(records, mockSql, fileInfo, manualResolutions);
+    expect(preview.summary.unresolvedCount).toBe(0);
+    expect(preview.summary.resolvedRenamesCount).toBe(3);
+    expect(preview.missingSqlRecords.length).toBe(0);
+
+    const stalkerRow = preview.rows.find((r) => r.player === "FuckLuckQuit");
+    expect(stalkerRow?.classification).toBe("updated");
+    expect(stalkerRow?.memberId).toBe("uuid-stalker");
+    expect(stalkerRow?.existingIgn).toBe("OldStalkerName");
+    expect(stalkerRow?.diffs).toContainEqual({
+      field: "ign",
+      oldValue: "OldStalkerName",
+      newValue: "FuckLuckQuit",
+    });
+
+    const modalSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "features", "members", "GuildImportModal.tsx"),
+      "utf8"
+    );
+    expect(modalSrc).toContain("Change IGN / Replace existing member...");
+    expect(modalSrc).toContain("Changed IGN to unmatched CSV player...");
+  });
 });
