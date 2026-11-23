@@ -39,8 +39,9 @@ export async function POST(req: Request) {
     }
 
     // 2. Server-Side Import Write Gate (ENABLE_GUILD_IMPORT_APPLY)
-    // In Review-Only Mode (default), confirmation is hard-rejected before any database mutation.
-    const isApplyEnabled = process.env.ENABLE_GUILD_IMPORT_APPLY === "true" || process.env.ENABLE_GUILD_IMPORT_APPLY === "1";
+    // Defaults to enabled for authenticated GodAdmin unless explicitly disabled (ENABLE_GUILD_IMPORT_APPLY=false).
+    const rawApplyEnv = (process.env.ENABLE_GUILD_IMPORT_APPLY || "").trim().toLowerCase();
+    const isApplyEnabled = rawApplyEnv !== "false" && rawApplyEnv !== "0";
     if (!isApplyEnabled) {
       return NextResponse.json(
         {

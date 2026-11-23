@@ -44,3 +44,41 @@ def test_sheets_queue_non_blocking_retry():
         queue.stop()
 
     asyncio.run(_test())
+
+
+def test_pace_sheets_api_call_clones_batch_update_dicts_across_429_retries(monkeypatch):
+    """
+    Regression test for LUNARIS-BOT-9: gspread.Worksheet.batch_update mutates
+    each dict's 'range' key in-place (d['range'] = f\"'{self.title}'!{d['range']}\").
+    Ensure pace_sheets_api_call clones list-of-dict arguments before each attempt
+    so retries never receive double-prefixed ranges like \"'DB'!'DB'!H123\".
+    """
+    from services.sheets_queue import SheetsTransientError, pace_sheets_api_call
+
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    seen_ranges = []
+    attempts = {"count": 0}
+
+    def fake_gspread_batch_update(data, value_input_option="USER_ENTERED"):
+        attempts["count"] += 1
+        for d in data:
+            d["range"] = f"'DB'!{d['range']}"
+        seen_ranges.append([d["range"] for d in data])
+        if attempts["count"] < 3:
+            raise SheetsTransientError("APIError: [429]: Quota exceeded", status_code=429, retry_after=0.01)
+        return {"totalUpdatedCells": len(data)}
+
+    original_payload = [{"range": "H123", "values": [[158635]]}, {"range": "AC123:AD123", "values": [[True, "YES"]]}]
+    result = pace_sheets_api_call(fake_gspread_batch_update, original_payload, value_input_option="USER_ENTERED")
+
+    assert result == {"totalUpdatedCells": 2}
+    assert attempts["count"] == 3
+    # Every attempt must see a single 'DB'! prefix (never 'DB'!'DB'!H123)
+    assert seen_ranges == [
+        ["'DB'!H123", "'DB'!AC123:AD123"],
+        ["'DB'!H123", "'DB'!AC123:AD123"],
+        ["'DB'!H123", "'DB'!AC123:AD123"],
+    ]
+    # Caller's original payload must also remain unmutated
+    assert original_payload[0]["range"] == "H123"
+

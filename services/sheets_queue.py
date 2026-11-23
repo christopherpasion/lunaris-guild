@@ -297,6 +297,11 @@ def pace_sheets_api_call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> A
         pacer = global_sheets_pacer if global_sheets_pacer.min_interval_seconds > 0.0 else None
         pacer_to_wait = pacer
 
+    def _clone_arg(arg: Any) -> Any:
+        if isinstance(arg, list) and arg and all(isinstance(item, dict) for item in arg):
+            return [dict(item) for item in arg]
+        return arg
+
     max_attempts = 4
     for attempt in range(max_attempts):
         if pacer_to_wait is not None:
@@ -306,7 +311,8 @@ def pace_sheets_api_call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> A
             raise SheetsPermanentError("Worker lease lost or expired before Google Sheets API attempt.")
 
         try:
-            return fn(*args, **kwargs)
+            call_args = tuple(_clone_arg(a) for a in args)
+            return fn(*call_args, **kwargs)
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise

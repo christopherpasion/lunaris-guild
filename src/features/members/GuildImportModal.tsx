@@ -51,7 +51,7 @@ export function GuildImportModal({
   const [file, setFile] = useState<File | null>(null);
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
-  const [reviewOnly, setReviewOnly] = useState<boolean>(true);
+  const [reviewOnly, setReviewOnly] = useState<boolean>(false);
   const [preview, setPreview] = useState<GuildImportPreview | null>(null);
   const [resolutions, setResolutions] = useState<ImportResolutions>({
     csvDecisions: {},

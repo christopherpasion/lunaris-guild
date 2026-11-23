@@ -136,8 +136,8 @@ Espi,Creator,Trailblazer III,96782
   });
 
   it("4. forged client parameters (force, bypass, env param) cannot bypass the write gate", async () => {
-    // Environment remains disabled
-    delete process.env.ENABLE_GUILD_IMPORT_APPLY;
+    // Environment explicitly locked in Review-Only Mode
+    process.env.ENABLE_GUILD_IMPORT_APPLY = "false";
 
     vi.mocked(validateServerSession).mockResolvedValueOnce({
       ok: true,
@@ -171,7 +171,7 @@ Espi,Creator,Trailblazer III,96782
   });
 
   it("5. preview route succeeds and returns reviewOnly=true when gate is disabled", async () => {
-    delete process.env.ENABLE_GUILD_IMPORT_APPLY;
+    process.env.ENABLE_GUILD_IMPORT_APPLY = "false";
 
     vi.mocked(validateServerSession).mockResolvedValueOnce({
       ok: true,

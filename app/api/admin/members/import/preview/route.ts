@@ -116,7 +116,8 @@ export async function POST(req: Request) {
     // 3. Generate comparison preview with identity resolution support
     const preview = compareExportWithSql(records, sqlMembers, fileInfo, resolutions);
 
-    const isApplyEnabled = process.env.ENABLE_GUILD_IMPORT_APPLY === "true" || process.env.ENABLE_GUILD_IMPORT_APPLY === "1";
+    const rawApplyEnv = (process.env.ENABLE_GUILD_IMPORT_APPLY || "").trim().toLowerCase();
+    const isApplyEnabled = rawApplyEnv !== "false" && rawApplyEnv !== "0";
 
     return NextResponse.json({
       success: true,
