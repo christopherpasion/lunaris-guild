@@ -23,6 +23,7 @@ Strict Invariants:
 
 import asyncio
 import json
+import re
 import logging
 import os
 import socket
@@ -124,6 +125,41 @@ def _parse_sheet_bool(cell_val: Any) -> bool:
     return str(cell_val or "").strip().upper() in ("TRUE", "YES", "1")
 
 
+_TRAILBLAZER_UP_RE = re.compile(r"^(trailblazer|pioneer|dawnbringer)(\s|$)", re.IGNORECASE)
+
+
+def _is_trailblazer_or_higher_title(title: Any) -> bool:
+    """
+    Returns True if the in-game title is Trailblazer I-V, Pioneer I-V, or Dawnbringer I-V,
+    which automatically unlocks Ultimate Skills (matching src/lib/title-utils.ts & Migration 22).
+    """
+    if not title or not isinstance(title, str):
+        return False
+    return bool(_TRAILBLAZER_UP_RE.match(title.strip()))
+
+
+def _resolve_effective_has_ultimate(
+    sql_m: Optional[Dict[str, Any]],
+    st_dict: Optional[Dict[str, Any]] = None,
+) -> Optional[bool]:
+    """
+    Computes authoritative has_ultimate state matching src/lib/members.ts:
+    True if public.members.has_ultimate is True, OR member_stats.stats.has_ultimate is True,
+    OR member_stats.stats.title is Trailblazer I+ / Pioneer I+ / Dawnbringer I+.
+    Returns None only if neither sql_m nor st_dict defines any ultimate/title metadata.
+    """
+    st = st_dict or {}
+    if _is_trailblazer_or_higher_title(st.get("title")):
+        return True
+    if bool(st.get("has_ultimate")):
+        return True
+    if isinstance(sql_m, dict) and "has_ultimate" in sql_m and sql_m.get("has_ultimate") is not None:
+        return bool(sql_m.get("has_ultimate"))
+    if "has_ultimate" in st and st.get("has_ultimate") is not None:
+        return bool(st.get("has_ultimate"))
+    return None
+
+
 def _build_card_census_checkboxes(has_hydra: bool, has_skel_worker: bool) -> List[bool]:
     """
     Canonical Option B boolean checkbox mapping for DB columns AE:AH
@@ -175,8 +211,14 @@ def _build_member_extra_stat_updates(
                 "range": f"D{target_row}",
                 "values": [[sheets.sanitize_sheet_cell_text(build_val)]],
             })
-        if sql_m.get("has_ultimate") is not None:
-            has_ult = bool(sql_m.get("has_ultimate"))
+        effective_ult = _resolve_effective_has_ultimate(sql_m, st_dict)
+        if effective_ult is not None:
+            has_ult = bool(effective_ult)
+            extra_updates = [
+                u
+                for u in extra_updates
+                if u.get("range") not in {f"AC{target_row}", f"AD{target_row}", f"AC{target_row}:AD{target_row}"}
+            ]
             extra_updates.append({
                 "range": f"AC{target_row}:AD{target_row}",
                 "values": [[has_ult, "YES" if has_ult else "NO"]],
@@ -186,6 +228,11 @@ def _build_member_extra_stat_updates(
                 bool(sql_m.get("has_hydra")),
                 bool(sql_m.get("has_skel_worker")),
             )
+            extra_updates = [
+                u
+                for u in extra_updates
+                if u.get("range") not in {f"AE{target_row}:AH{target_row}"}
+            ]
             extra_updates.append({
                 "range": f"AE{target_row}:AH{target_row}",
                 "values": [card_checkboxes],
@@ -677,6 +724,7 @@ class RosterReconciler:
         if hasattr(supabase_service, "get_all_approved_member_stats_map"):
             approved_stats_map = supabase_service.get_all_approved_member_stats_map(self.guild_id)
 
+        trailblazer_heal_member_ids: List[str] = []
         for sm in active_sheet_members:
             sql_m = sm["sql_member"]
             member_id = sql_m["id"]
@@ -685,9 +733,9 @@ class RosterReconciler:
             else:
                 approved_stats = supabase_service.get_approved_member_stats(member_id)
 
+            st = (approved_stats or {}).get("stats") or {}
             diffs = {}
-            if approved_stats and approved_stats.get("stats"):
-                st = approved_stats["stats"]
+            if st:
                 # Compare Gear Rating (Col C), Class (Col B)
                 sql_gear = str(st.get("gearRating") or st.get("gear_rating") or st.get("score") or "").strip()
                 sql_class = sql_m.get("class", "").strip()
@@ -702,8 +750,13 @@ class RosterReconciler:
 
             # Compare Ultimate Skill (AC/AD) & Card Census Checkboxes (AE:AH)
             full_row = sm.get("full_row") or []
-            if "has_ultimate" in sql_m and sql_m.get("has_ultimate") is not None:
-                sql_ult = bool(sql_m.get("has_ultimate"))
+            effective_ult = _resolve_effective_has_ultimate(sql_m, st)
+            if effective_ult is True and not bool(sql_m.get("has_ultimate")):
+                sql_m["has_ultimate"] = True
+                trailblazer_heal_member_ids.append(member_id)
+
+            if effective_ult is not None:
+                sql_ult = bool(effective_ult)
                 if len(full_row) > 28 or sql_ult:
                     sheet_ult = _parse_sheet_bool(full_row[28]) if len(full_row) > 28 else False
                     sheet_ult_resp = str(full_row[29]).strip().upper() if len(full_row) > 29 else ""
@@ -818,8 +871,18 @@ class RosterReconciler:
         if hasattr(supabase_service, "get_pending_guild_imports"):
             pending_imports = supabase_service.get_pending_guild_imports()
 
+        if not dry_run and trailblazer_heal_member_ids and hasattr(supabase_service, "heal_trailblazer_ultimate_flags_sql"):
+            try:
+                healed_count = supabase_service.heal_trailblazer_ultimate_flags_sql(trailblazer_heal_member_ids)
+                if healed_count > 0:
+                    logger.info(f"Backfilled public.members.has_ultimate = TRUE for {healed_count} Trailblazer+ member(s) in SQL.")
+            except Exception as heal_err:
+                logger.debug(f"Trailblazer+ SQL backfill notice: {heal_err}")
+
         if not dry_run and planned_actions:
             with lease_fencing_context(assert_lease_active):
+                batched_stat_cell_updates: List[Dict[str, Any]] = []
+                batched_stat_actions: List[Dict[str, Any]] = []
                 for act in planned_actions:
                     if not assert_lease_active(f"pre_action:{act.get('action')}"):
                         err_msg = f"Worker lease lost before executing {act.get('action')} on row {act.get('row')}"
@@ -1243,10 +1306,16 @@ class RosterReconciler:
                                         new_gear = str(int(d_gear))
                                 except Exception:
                                     pass
-                                pace_sheets_api_call(db_ws.update_acell, f"C{target_row}", new_gear)
+                                batched_stat_cell_updates.append({
+                                    "range": f"C{target_row}",
+                                    "values": [[new_gear]],
+                                })
                             if "class" in diffs:
                                 new_class = diffs["class"]["sql"]
-                                pace_sheets_api_call(db_ws.update_acell, f"B{target_row}", new_class)
+                                batched_stat_cell_updates.append({
+                                    "range": f"B{target_row}",
+                                    "values": [[new_class]],
+                                })
 
                             # Also synchronize full approved stats payload, build_type, ultimate, and card flags
                             mem_id = act.get("member_id")
@@ -1254,16 +1323,28 @@ class RosterReconciler:
                                 mem_id, target_row, approved_stats_map, active_sql_members, sheet_rows
                             )
                             if extra_updates:
-                                pace_sheets_api_call(
-                                    db_ws.batch_update,
-                                    extra_updates,
-                                    value_input_option="USER_ENTERED",
-                                )
-                            changes_applied += 1
-                            logger.info(f"Successfully updated approved stats for row {target_row} ({act['ign']}): {diffs}")
+                                batched_stat_cell_updates.extend(extra_updates)
+                            batched_stat_actions.append(act)
 
                     except Exception as ex_act:
                         err_msg = f"Error executing planned action {act}: {ex_act}"
+                        logger.error(err_msg, exc_info=True)
+                        execution_errors.append(err_msg)
+
+                if batched_stat_cell_updates:
+                    try:
+                        pace_sheets_api_call(
+                            db_ws.batch_update,
+                            batched_stat_cell_updates,
+                            value_input_option="USER_ENTERED",
+                        )
+                        changes_applied += len(batched_stat_actions)
+                        for b_act in batched_stat_actions:
+                            logger.info(
+                                f"Successfully updated approved stats for row {b_act['row']} ({b_act['ign']}): {b_act.get('differences', {})}"
+                            )
+                    except Exception as ex_batch:
+                        err_msg = f"Error executing batched stat updates ({len(batched_stat_actions)} rows): {ex_batch}"
                         logger.error(err_msg, exc_info=True)
                         execution_errors.append(err_msg)
 

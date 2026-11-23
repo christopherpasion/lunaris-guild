@@ -2346,6 +2346,47 @@ def get_all_active_members_sql(guild_id: Optional[str] = None) -> List[Dict[str,
                 pass
 
 
+def heal_trailblazer_ultimate_flags_sql(member_ids: List[str]) -> int:
+    """
+    Backfills public.members.has_ultimate = TRUE for members whose approved
+    in-game title is Trailblazer I+, Pioneer I+, or Dawnbringer I+.
+    """
+    clean_ids = [str(m).strip() for m in (member_ids or []) if str(m or "").strip()]
+    if not clean_ids:
+        return 0
+    conn = None
+    try:
+        conn = get_pg_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.members
+                SET has_ultimate = TRUE,
+                    updated_at = NOW()
+                WHERE id = ANY(%s::uuid[])
+                  AND COALESCE(has_ultimate, FALSE) = FALSE
+                """,
+                (clean_ids,),
+            )
+            updated = cur.rowcount or 0
+        conn.commit()
+        return updated
+    except Exception as e:
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        logger.debug(f"Could not backfill Trailblazer+ has_ultimate flags: {e}")
+        return 0
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def get_approved_member_stats(member_id: str) -> Optional[Dict[str, Any]]:
     """
     Retrieves latest approved stats for a member from public.member_stats.

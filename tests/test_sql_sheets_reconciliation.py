@@ -943,4 +943,81 @@ def test_47_reconcile_syncs_ultimate_hydra_skel_checkboxes_on_and_off():
     assert by_range["AE2:AH2"] == [[True, False, False, False]]
 
 
+def test_48_reconcile_derives_ultimate_from_trailblazer_title_like_sugarroll_and_batches_writes():
+    """Verify a member with public.members.has_ultimate=False but stats.title='Trailblazer I' (like SugarRoll) syncs AC:AD=[True, 'YES'] and backfills SQL in a single batched batch_update call."""
+    from services.roster_reconciliation import (
+        _is_trailblazer_or_higher_title,
+        _resolve_effective_has_ultimate,
+    )
+
+    for prefix in ("Trailblazer", "Pioneer", "Dawnbringer"):
+        for numeral in ("I", "II", "III", "IV", "V"):
+            assert _is_trailblazer_or_higher_title(f"{prefix} {numeral}") is True
+    for numeral in ("I", "II", "III", "IV", "V"):
+        assert _is_trailblazer_or_higher_title(f"Pathfinder {numeral}") is False
+
+    assert _resolve_effective_has_ultimate({"has_ultimate": False}, {"title": "Trailblazer I"}) is True
+    assert _resolve_effective_has_ultimate({"has_ultimate": False}, {"title": "Pathfinder V"}) is False
+
+    row_sugarroll = ["SugarRoll", "Assassin X", "75000"] + [""] * 25 + ["FALSE", "NO", "FALSE", "FALSE", "FALSE", "TRUE"]
+    row_pioneer = ["Espi", "Creator", "111018"] + [""] * 25 + ["FALSE", "NO", "FALSE", "FALSE", "FALSE", "TRUE"]
+    mock_db = [row_sugarroll, row_pioneer]
+
+    mock_active = [
+        {
+            "id": "uuid-sugar",
+            "ign": "SugarRoll",
+            "class": "Assassin X",
+            "has_ultimate": False,
+            "has_hydra": False,
+            "has_skel_worker": False,
+            "previous_igns": [],
+        },
+        {
+            "id": "uuid-espi",
+            "ign": "Espi",
+            "class": "Creator",
+            "has_ultimate": False,
+            "has_hydra": False,
+            "has_skel_worker": False,
+            "previous_igns": [],
+        },
+    ]
+    mock_stats_map = {
+        "uuid-sugar": {"stats": {"gearRating": 75000, "title": "Trailblazer I"}},
+        "uuid-espi": {"stats": {"gearRating": 111018, "title": "Pioneer III"}},
+    }
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", True), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 2, "is_full": False}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value=mock_stats_map), \
+         patch("services.supabase_service.heal_trailblazer_ultimate_flags_sql", return_value=2) as mock_heal, \
+         patch("services.sheets.get_gspread_client") as mock_client, \
+         patch("services.sheets.sort_db_roster_by_gear_rating", return_value=True):
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.return_value = mock_db
+        sh.worksheets = MagicMock(return_value=[ws])
+        sh.worksheet = MagicMock(return_value=ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        assert res["success"] is True
+        assert len(res["stat_discrepancies"]) == 2
+        # Both rows must be written in a SINGLE ws.batch_update call to prevent Google Sheets 429 quota errors
+        assert ws.batch_update.call_count == 1
+        mock_heal.assert_called_once_with(["uuid-sugar", "uuid-espi"])
+
+        sent_updates = {
+            entry["range"]: entry["values"]
+            for entry in ws.batch_update.call_args[0][0]
+        }
+        assert sent_updates["AC2:AD2"] == [[True, "YES"]]
+        assert sent_updates["AC3:AD3"] == [[True, "YES"]]
+
+
 

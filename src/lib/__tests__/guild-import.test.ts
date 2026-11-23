@@ -427,4 +427,41 @@ Aeridea,High Priest,Trailblazer I,72000
     expect(membersSrc).toContain("has_skel_worker");
     expect(membersSrc).toContain("census_response");
   });
+
+  it("16. prevents React Error #310 in GuildImportModal (no hooks after early return) and verifies all 15 Trailblazer/Pioneer/Dawnbringer titles", () => {
+    const all15UnlockTitles = [
+      "Trailblazer I",
+      "Trailblazer II",
+      "Trailblazer III",
+      "Trailblazer IV",
+      "Trailblazer V",
+      "Pioneer I",
+      "Pioneer II",
+      "Pioneer III",
+      "Pioneer IV",
+      "Pioneer V",
+      "Dawnbringer I",
+      "Dawnbringer II",
+      "Dawnbringer III",
+      "Dawnbringer IV",
+      "Dawnbringer V",
+    ];
+    for (const t of all15UnlockTitles) {
+      expect(isTrailblazerOrHigherTitle(t)).toBe(true);
+    }
+    for (const lower of ["Pathfinder I", "Pathfinder II", "Pathfinder III", "Pathfinder IV", "Pathfinder V", ""]) {
+      expect(isTrailblazerOrHigherTitle(lower)).toBe(false);
+    }
+
+    const modalSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "features", "members", "GuildImportModal.tsx"),
+      "utf8"
+    );
+    const earlyReturnIdx = modalSrc.indexOf("if (!isOpen) return null;");
+    expect(earlyReturnIdx).toBeGreaterThan(0);
+    const afterEarlyReturn = modalSrc.slice(earlyReturnIdx);
+    expect(afterEarlyReturn).not.toMatch(/\buse(State|Effect|Memo|Callback|Ref|Context|Reducer)\s*\(/);
+    expect(modalSrc).toContain('from "@/src/lib/title-utils"');
+    expect(modalSrc).toContain('import type {');
+  });
 });

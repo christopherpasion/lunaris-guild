@@ -23,14 +23,14 @@ import {
 } from "lucide-react";
 import type { AuthUser } from "@/src/lib/auth";
 import { isGodAdminAccount } from "@/src/lib/godadmin";
-import {
-  isTrailblazerOrHigherTitle,
-  type GuildImportPreview,
-  type PreviewRow,
-  type SuggestedCandidate,
-  type UnmatchedCsvRecord,
-  type MissingSqlRecord,
-  type ImportResolutions,
+import { isTrailblazerOrHigherTitle } from "@/src/lib/title-utils";
+import type {
+  GuildImportPreview,
+  PreviewRow,
+  SuggestedCandidate,
+  UnmatchedCsvRecord,
+  MissingSqlRecord,
+  ImportResolutions,
 } from "@/src/lib/guild-import";
 
 export interface GuildImportModalProps {
@@ -100,6 +100,27 @@ export function GuildImportModal({
       }
     } catch {}
   }, []);
+
+  // Filtered rows for the inspection table (MUST be called before early return to respect Rules of Hooks)
+  const filteredRows = useMemo(() => {
+    if (!preview) return [];
+    return preview.rows.filter((r) => {
+      if (activeTab === "updated" && r.classification !== "updated") return false;
+      if (activeTab === "new" && r.classification !== "new") return false;
+      if (activeTab === "missing" && r.classification !== "missing") return false;
+      if (activeTab === "unchanged" && r.classification !== "unchanged") return false;
+      if (activeTab === "unresolved" && r.classification !== "unresolved") return false;
+
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        r.player.toLowerCase().includes(q) ||
+        r.rawClass.toLowerCase().includes(q) ||
+        r.normalizedClass.toLowerCase().includes(q) ||
+        (r.existingIgn && r.existingIgn.toLowerCase().includes(q))
+      );
+    });
+  }, [preview, activeTab, searchQuery]);
 
   if (!isOpen) return null;
 
@@ -276,27 +297,6 @@ export function GuildImportModal({
       setIsConfirming(false);
     }
   };
-
-  // Filtered rows for the inspection table
-  const filteredRows = useMemo(() => {
-    if (!preview) return [];
-    return preview.rows.filter((r) => {
-      if (activeTab === "updated" && r.classification !== "updated") return false;
-      if (activeTab === "new" && r.classification !== "new") return false;
-      if (activeTab === "missing" && r.classification !== "missing") return false;
-      if (activeTab === "unchanged" && r.classification !== "unchanged") return false;
-      if (activeTab === "unresolved" && r.classification !== "unresolved") return false;
-
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase();
-      return (
-        r.player.toLowerCase().includes(q) ||
-        r.rawClass.toLowerCase().includes(q) ||
-        r.normalizedClass.toLowerCase().includes(q) ||
-        (r.existingIgn && r.existingIgn.toLowerCase().includes(q))
-      );
-    });
-  }, [preview, activeTab, searchQuery]);
 
   const modalNode = (
     <div style={{ margin: 0 }} className="fixed inset-0 z-[100] m-0 flex items-center justify-center bg-black/85 p-4 overflow-y-auto">
