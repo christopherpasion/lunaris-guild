@@ -18,7 +18,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: "Database not configured." }, { status: 503 });
     }
 
-    // 1. Authenticate & Require Server-Side GodAdmin Privileges
+    // 1. Authenticate & Require Server-Side Admin Privileges (admin / superadmin / godadmin)
     const validatedSession = await validateServerSession({
       requireAdmin: true,
       supabaseClient: supabase,
@@ -28,11 +28,16 @@ export async function POST(req: Request) {
       return buildSessionFailureResponse(validatedSession, req);
     }
 
-    if (!isGodAdminAccount(validatedSession.user)) {
+    const actorRole = (validatedSession.user.role || "").toLowerCase();
+    const isAuthorizedAdmin =
+      ["admin", "superadmin", "godadmin"].includes(actorRole) ||
+      isGodAdminAccount(validatedSession.user);
+
+    if (!isAuthorizedAdmin) {
       return NextResponse.json(
         {
           success: false,
-          error: "Authoritative bulk-import confirmation is strictly restricted to hidden GodAdmin.",
+          error: "Authoritative bulk-import confirmation requires an authenticated Admin account.",
         },
         { status: 403 }
       );

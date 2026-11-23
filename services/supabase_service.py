@@ -522,6 +522,42 @@ def get_guild_id(cur, guild_name: str = "LUNARIS") -> str:
     return resolved_id
 
 
+_CLASS_NAME_BUILD_BLACKLIST = {
+    "lord knight", "knight", "swordsman",
+    "paladin", "crusader",
+    "high wizard", "wizard", "mage",
+    "professor", "prof", "scholar", "sage", "sorcerer",
+    "druid", "alithea",
+    "sniper", "hunter", "archer",
+    "bard", "clown",
+    "dancer", "gypsy",
+    "high priest", "priest", "acolyte",
+    "champion", "monk",
+    "assassin x", "assassin cross", "assassin", "thief",
+    "stalker", "rogue",
+    "whitesmith", "blacksmith", "merchant",
+    "creator", "alchemist", "biochemist",
+    "rebel", "night watch", "gunslinger",
+    "general",
+}
+
+
+def sanitize_build_type(raw_build: Any, main_class: Optional[str] = None) -> str:
+    """
+    Returns a clean build_type string, rejecting empty values, 'General',
+    or any canonical/legacy class name so Column B class names never leak into Column D (BUILD).
+    """
+    val = str(raw_build or "").strip()
+    if not val:
+        return ""
+    low = val.lower()
+    if low in _CLASS_NAME_BUILD_BLACKLIST:
+        return ""
+    if main_class and low == str(main_class).strip().lower():
+        return ""
+    return val
+
+
 def sync_member_profile_to_supabase(
     ign: str,
     profile_data: Dict[str, Any],
@@ -541,7 +577,7 @@ def sync_member_profile_to_supabase(
         raw_class = profile_data.get("class")
         main_class = normalize_class(raw_class) if raw_class else None
         role = normalize_role(profile_data.get("role"), main_class)
-        build_type = str(profile_data.get("build") or main_class or "").strip()
+        build_type = sanitize_build_type(profile_data.get("build"), main_class)
 
         gear_rating = int(profile_data.get("gear_rating") or profile_data.get("gear") or 0)
         perf_score = max(0, min(100, round((gear_rating / 80000.0) * 100)))
@@ -620,7 +656,9 @@ def sync_member_profile_to_supabase(
                             logger.error(f"Supabase sync failed for {clean_ign}: existing member {existing_id} has no main_class")
                             return False
                         role = normalize_role(profile_data.get("role"), main_class) if profile_data.get("role") else (existing_role or normalize_role(None, main_class))
-                        build_type = str(profile_data.get("build") or existing_build or main_class).strip()
+                        build_type = sanitize_build_type(profile_data.get("build") or existing_build, main_class)
+                    elif existing_cls and str(existing_cls).strip().lower() == str(main_class).strip().lower() and not build_type:
+                        build_type = sanitize_build_type(existing_build, main_class)
 
                     d_name = d_name or existing_dname
                     d_id = d_id or existing_did

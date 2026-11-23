@@ -35,7 +35,9 @@ import {
   resolveMemberBuild,
   getClassBuildType,
   getClassRole,
-  getManilaDate
+  getManilaDate,
+  getStoredValue,
+  setStoredValue
 } from "@/src/features/shared/class-styles";
 import { getTacticalRaidGroups } from "@/src/features/shared/tactical-helpers";
 import type { WarMode } from "@/src/types";
@@ -517,6 +519,22 @@ export function MemberPortalView({
     return true;
   };
   const [selectedSubTab, setSelectedSubTab] = useState<"deployment" | "stats" | "auction" | "cz" | "settings">("deployment");
+  const hasRestoredSubTabRef = useRef(false);
+
+  useEffect(() => {
+    if (isReadOnlyPreview) return;
+    const validSubTabs = ["deployment", "stats", "auction", "cz", "settings"] as const;
+    const saved = getStoredValue("lunaris.memberSubTab.v1");
+    if (saved && (validSubTabs as readonly string[]).includes(saved)) {
+      setSelectedSubTab(saved as typeof validSubTabs[number]);
+    }
+    hasRestoredSubTabRef.current = true;
+  }, [isReadOnlyPreview]);
+
+  useEffect(() => {
+    if (isReadOnlyPreview || !hasRestoredSubTabRef.current) return;
+    setStoredValue("lunaris.memberSubTab.v1", selectedSubTab);
+  }, [selectedSubTab, isReadOnlyPreview]);
 
   useEffect(() => {
     safeTrackActivity("PORTAL_SUBTAB_VIEW", selectedSubTab, { memberIgn: user.ign });

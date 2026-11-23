@@ -84,6 +84,15 @@ export interface SuggestedCandidate {
   confidence: "high" | "medium" | "low";
 }
 
+export interface InactiveMemberCandidate {
+  memberId: string;
+  ign: string;
+  mainClass: string;
+  currentGearScore: number;
+  discordId: string | null;
+  discordName: string | null;
+}
+
 export interface UnmatchedCsvRecord {
   player: string;
   rawClass: string;
@@ -92,8 +101,9 @@ export interface UnmatchedCsvRecord {
   gearScore: number;
   rowNumber: number;
   suggestedCandidates: SuggestedCandidate[];
+  inactiveMatch?: InactiveMemberCandidate;
   resolution?: {
-    action: "rename" | "new_member" | "unresolved";
+    action: "rename" | "reactivate" | "new_member" | "unresolved";
     targetMemberId?: string;
     targetIgn?: string;
   };
@@ -121,7 +131,7 @@ export interface MissingSqlRecord {
 
 export interface ImportResolutionDecision {
   csvPlayer: string;
-  action: "rename" | "new_member" | "unresolved";
+  action: "rename" | "reactivate" | "new_member" | "unresolved";
   targetMemberId?: string;
 }
 
@@ -664,6 +674,7 @@ export function compareExportWithSql(
   const activeSqlByNorm = new Map<string, SqlMemberSnapshot>();
   const inactiveSqlByNorm = new Map<string, SqlMemberSnapshot>();
   const activeSqlById = new Map<string, SqlMemberSnapshot>();
+  const inactiveSqlById = new Map<string, SqlMemberSnapshot>();
 
   for (const m of sqlMembers) {
     const cleanIgn = m.ign.trim().toLowerCase();
@@ -672,6 +683,7 @@ export function compareExportWithSql(
       activeSqlById.set(m.id, m);
     } else {
       inactiveSqlByNorm.set(cleanIgn, m);
+      inactiveSqlById.set(m.id, m);
     }
   }
 
@@ -782,6 +794,80 @@ export function compareExportWithSql(
   for (const rec of remainingCsvRecords) {
     const decision = resolutions?.csvDecisions?.[rec.player];
     const suggestions = findCandidateMatches(rec.player, rec.normalizedClass, rec.gearScore, candidateMissingSql);
+    const matchedInactiveSql = inactiveSqlByNorm.get(rec.player.trim().toLowerCase());
+    const inactiveCandidate: InactiveMemberCandidate | undefined = matchedInactiveSql
+      ? {
+          memberId: matchedInactiveSql.id,
+          ign: matchedInactiveSql.ign,
+          mainClass: matchedInactiveSql.main_class,
+          currentGearScore: matchedInactiveSql.currentGearScore,
+          discordId: matchedInactiveSql.discord_id,
+          discordName: matchedInactiveSql.discord_name,
+        }
+      : undefined;
+
+    if (decision?.action === "reactivate") {
+      const targetInactive =
+        (decision.targetMemberId ? inactiveSqlById.get(decision.targetMemberId) : undefined) ||
+        matchedInactiveSql;
+      if (targetInactive) {
+        returningCount++;
+        updatedCount++;
+        const diffs: MemberDiff[] = [
+          { field: "status", oldValue: "Inactive", newValue: "Active" },
+        ];
+        if (rec.player.trim() !== targetInactive.ign.trim()) {
+          diffs.push({ field: "ign", oldValue: targetInactive.ign, newValue: rec.player });
+        }
+        if (rec.normalizedClass.trim().toLowerCase() !== targetInactive.main_class.trim().toLowerCase()) {
+          diffs.push({ field: "class", oldValue: targetInactive.main_class, newValue: rec.normalizedClass });
+        }
+        if (Math.abs(rec.gearScore - targetInactive.currentGearScore) > 0.01) {
+          diffs.push({ field: "gearScore", oldValue: targetInactive.currentGearScore, newValue: rec.gearScore });
+        }
+        if (
+          targetInactive.currentTitle !== undefined &&
+          rec.title.trim() !== "" &&
+          rec.title.trim().toLowerCase() !== (targetInactive.currentTitle || "").trim().toLowerCase()
+        ) {
+          diffs.push({ field: "title", oldValue: targetInactive.currentTitle || "None", newValue: rec.title.trim() });
+        }
+        if (
+          targetInactive.currentHasUltimate !== undefined &&
+          !targetInactive.currentHasUltimate &&
+          isTrailblazerOrHigherTitle(rec.title)
+        ) {
+          diffs.push({ field: "hasUltimate", oldValue: "Locked", newValue: "Unlocked" });
+        }
+
+        previewRows.push({
+          player: rec.player,
+          rawClass: rec.rawClass,
+          normalizedClass: rec.normalizedClass,
+          title: rec.title,
+          gearScore: rec.gearScore,
+          classification: "updated",
+          memberId: targetInactive.id,
+          existingIgn: targetInactive.ign,
+          discordId: targetInactive.discord_id,
+          discordName: targetInactive.discord_name,
+          diffs,
+          notes: `Admin-approved reactivation (${targetInactive.ign}: Inactive -> Active)`,
+        });
+        unmatchedCsvRecords.push({
+          player: rec.player,
+          rawClass: rec.rawClass,
+          normalizedClass: rec.normalizedClass,
+          title: rec.title,
+          gearScore: rec.gearScore,
+          rowNumber: rec.rowNumber,
+          suggestedCandidates: suggestions,
+          inactiveMatch: inactiveCandidate,
+          resolution: { action: "reactivate", targetMemberId: targetInactive.id, targetIgn: targetInactive.ign },
+        });
+        continue;
+      }
+    }
 
     if (decision?.action === "rename" && decision.targetMemberId) {
       const targetMember = activeSqlById.get(decision.targetMemberId);
@@ -835,6 +921,7 @@ export function compareExportWithSql(
           gearScore: rec.gearScore,
           rowNumber: rec.rowNumber,
           suggestedCandidates: suggestions,
+          inactiveMatch: inactiveCandidate,
           resolution: { action: "rename", targetMemberId: targetMember.id, targetIgn: targetMember.ign },
         });
         continue;
@@ -861,6 +948,7 @@ export function compareExportWithSql(
         gearScore: rec.gearScore,
         rowNumber: rec.rowNumber,
         suggestedCandidates: suggestions,
+        inactiveMatch: inactiveCandidate,
         resolution: { action: "new_member" },
       });
       continue;
@@ -876,7 +964,9 @@ export function compareExportWithSql(
       gearScore: rec.gearScore,
       classification: "unresolved",
       diffs: [],
-      notes: `Unmatched CSV entry requiring operator resolution.`,
+      notes: inactiveCandidate
+        ? `Matches Inactive SQL member "${inactiveCandidate.ign}" — awaiting Admin confirmation to set Active.`
+        : `Unmatched CSV entry requiring operator resolution.`,
     });
     unmatchedCsvRecords.push({
       player: rec.player,
@@ -886,6 +976,7 @@ export function compareExportWithSql(
       gearScore: rec.gearScore,
       rowNumber: rec.rowNumber,
       suggestedCandidates: suggestions,
+      inactiveMatch: inactiveCandidate,
       resolution: { action: "unresolved" },
     });
   }
@@ -963,7 +1054,7 @@ export function compareExportWithSql(
   }
 
   const currentActiveSqlCount = initialMissingSql.length;
-  const expectedFinalActiveCount = currentActiveSqlCount - proposedInactiveCount + newCount;
+  const expectedFinalActiveCount = currentActiveSqlCount - proposedInactiveCount + newCount + returningCount;
   const allResolved = unresolvedCount === 0;
   const canConfirm = allResolved && expectedFinalActiveCount <= 150;
 

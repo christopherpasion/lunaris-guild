@@ -553,5 +553,55 @@ FuckLuckQuit,Stalker,Trailblazer III,86315
     );
     expect(modalSrc).toContain("Change IGN / Replace existing member...");
     expect(modalSrc).toContain("Changed IGN to unmatched CSV player...");
+    expect(modalSrc).toContain("Done / Close");
+    expect(modalSrc).toContain("Change to Active");
+  });
+
+  it("22. does NOT auto-reactivate Inactive members; requires explicit Admin 'reactivate' decision", () => {
+    const mockSql: SqlMemberSnapshot[] = [
+      {
+        id: "uuid-pats",
+        ign: "PATS",
+        main_class: "Whitesmith",
+        role: "Support",
+        status: "Inactive",
+        discord_id: "555",
+        discord_name: "pats_user",
+        previous_igns: [],
+        currentGearScore: 70000,
+      },
+    ];
+
+    const testCsv = `Player,Class,Title,Gear Score
+PATS,Whitesmith,Pathfinder V,75095
+`;
+    const buf = Buffer.from(testCsv, "utf8");
+    const { records, fileInfo } = parseOfficialGuildExport(buf, "pats.csv");
+
+    // Pass 1: Without decision -> must remain unresolved and surface inactiveMatch prompt
+    const previewUnresolved = compareExportWithSql(records, mockSql, fileInfo);
+    expect(previewUnresolved.summary.unresolvedCount).toBe(1);
+    expect(previewUnresolved.summary.canConfirm).toBe(false);
+    expect(previewUnresolved.unmatchedCsvRecords[0]?.inactiveMatch?.memberId).toBe("uuid-pats");
+    expect(previewUnresolved.unmatchedCsvRecords[0]?.resolution?.action).toBe("unresolved");
+
+    // Pass 2: Admin explicitly clicks "Change to Active" (action: "reactivate")
+    const previewReactivated = compareExportWithSql(records, mockSql, fileInfo, {
+      csvDecisions: {
+        PATS: { action: "reactivate", csvPlayer: "PATS", targetMemberId: "uuid-pats" },
+      },
+    });
+    expect(previewReactivated.summary.unresolvedCount).toBe(0);
+    expect(previewReactivated.summary.canConfirm).toBe(true);
+    expect(previewReactivated.summary.returningCount).toBe(1);
+    expect(previewReactivated.summary.expectedFinalActiveCount).toBe(1);
+    const patsRow = previewReactivated.rows.find((r) => r.player === "PATS");
+    expect(patsRow?.classification).toBe("updated");
+    expect(patsRow?.memberId).toBe("uuid-pats");
+    expect(patsRow?.diffs).toContainEqual({
+      field: "status",
+      oldValue: "Inactive",
+      newValue: "Active",
+    });
   });
 });

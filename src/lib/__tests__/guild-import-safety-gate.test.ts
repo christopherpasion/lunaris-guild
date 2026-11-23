@@ -89,11 +89,17 @@ Espi,Creator,Trailblazer III,96782
     expect(body.success).toBe(false);
   });
 
-  it("2. rejects ordinary SuperAdmin/Admin on confirm with 403 (GodAdmin restricted)", async () => {
+  it("2. rejects non-admin member on confirm with 403", async () => {
     vi.mocked(validateServerSession).mockResolvedValueOnce({
       ok: true,
-      user: superAdminUser,
-      member: { id: "m-superadmin", guild_id: "0ffee6ae-2ae3-49bf-a826-bd6844e04cf0" },
+      user: {
+        id: "uuid-member",
+        username: "regular_member",
+        role: "member",
+        discordId: "111222333",
+        discordName: "member",
+      },
+      member: { id: "m-member", guild_id: "0ffee6ae-2ae3-49bf-a826-bd6844e04cf0" },
     } as any);
 
     const req = new Request("https://lunaris-olive.vercel.app/api/admin/members/import/confirm", {
@@ -106,7 +112,7 @@ Espi,Creator,Trailblazer III,96782
     expect(res.status).toBe(403);
     const body = await res.json();
     expect(body.success).toBe(false);
-    expect(body.error).toContain("strictly restricted to hidden GodAdmin");
+    expect(body.error).toContain("requires an authenticated Admin account");
     expect(mockSupabase.rpc).not.toHaveBeenCalled();
   });
 
@@ -282,7 +288,7 @@ Espi,Creator,Trailblazer III,96782
     expect(body.isApplyEnabled).toBe(true);
   });
 
-  it("7. confirm route STILL rejects non-GodAdmin even when ENABLE_GUILD_IMPORT_APPLY=true", async () => {
+  it("7. confirm route allows authenticated SuperAdmin/Admin when ENABLE_GUILD_IMPORT_APPLY=true", async () => {
     process.env.ENABLE_GUILD_IMPORT_APPLY = "true";
 
     vi.mocked(validateServerSession).mockResolvedValueOnce({
@@ -291,6 +297,66 @@ Espi,Creator,Trailblazer III,96782
       member: { id: "m-superadmin", guild_id: "0ffee6ae-2ae3-49bf-a826-bd6844e04cf0" },
     } as any);
 
+    mockSupabase.from.mockImplementation((table: string) => {
+      if (table === "audit_logs") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          contains: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          insert: vi.fn().mockResolvedValue({ error: null }),
+        };
+      }
+      if (table === "members") {
+        const queryObj: any = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          then: (resolve: any) =>
+            resolve({
+              data: [
+                {
+                  id: "m-espi",
+                  ign: "Espi",
+                  main_class: "Creator",
+                  role: "DPS",
+                  status: "Active",
+                  discord_id: null,
+                  discord_name: null,
+                  previous_igns: [],
+                },
+              ],
+              error: null,
+            }),
+        };
+        return queryObj;
+      }
+      if (table === "member_stats") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          or: vi.fn().mockReturnThis(),
+          order: vi.fn().mockResolvedValue({
+            data: [],
+            error: null,
+          }),
+          insert: vi.fn().mockResolvedValue({ error: null }),
+        };
+      }
+      return {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        insert: vi.fn().mockResolvedValue({ error: null }),
+        update: vi.fn().mockReturnThis(),
+      };
+    });
+
+    mockSupabase.rpc.mockResolvedValueOnce({
+      data: {
+        success: true,
+        summary: { updatedCount: 1, newCount: 0, inactiveCount: 0 },
+      },
+      error: null,
+    });
+
     const req = new Request("https://lunaris-olive.vercel.app/api/admin/members/import/confirm", {
       method: "POST",
       body: JSON.stringify({ fileData: Buffer.from(sampleCsv).toString("base64") }),
@@ -298,10 +364,10 @@ Espi,Creator,Trailblazer III,96782
     });
 
     const res = await confirmRoute(req);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.error).toContain("strictly restricted to hidden GodAdmin");
-    expect(mockSupabase.rpc).not.toHaveBeenCalled();
+    expect(body.success).toBe(true);
+    expect(mockSupabase.rpc).toHaveBeenCalledTimes(1);
   });
 
   it("8. confirm route executes RPC when GodAdmin calls it AND ENABLE_GUILD_IMPORT_APPLY=true", async () => {

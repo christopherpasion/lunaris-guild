@@ -174,6 +174,103 @@ def _build_card_census_checkboxes(has_hydra: bool, has_skel_worker: bool) -> Lis
     return [False, False, False, True]
 
 
+_CLASS_NAME_BUILD_BLACKLIST = {
+    "lord knight", "knight", "swordsman",
+    "paladin", "crusader",
+    "high wizard", "wizard", "mage",
+    "professor", "prof", "scholar", "sage", "sorcerer",
+    "druid", "alithea",
+    "sniper", "hunter", "archer",
+    "bard", "clown",
+    "dancer", "gypsy",
+    "high priest", "priest", "acolyte",
+    "champion", "monk",
+    "assassin x", "assassin cross", "assassin", "thief",
+    "stalker", "rogue",
+    "whitesmith", "blacksmith", "merchant",
+    "creator", "alchemist", "biochemist",
+    "rebel", "night watch", "gunslinger",
+    "general",
+}
+
+# Builds that belong exclusively to specific classes (used to detect stale builds left over after a job change)
+_EXCLUSIVE_BUILD_ALLOWED_CLASSES: Dict[str, set] = {
+    "double dagger": {"assassin x", "stalker"},
+    "soul destroyer": {"assassin x"},
+    "rolling cutter": {"assassin x"},
+    "arcanist": {"druid"},
+    "werewolf": {"druid"},
+    "wereaptor": {"druid"},
+    "lov / sg": {"high wizard"},
+    "lov / sg / quagmire": {"high wizard"},
+    "lov / jt / ms / se": {"high wizard"},
+    "aoe magic nuker": {"high wizard"},
+    "falcon (adl)": {"sniper"},
+    "fas (adl)": {"sniper"},
+    "fas(adl)": {"sniper"},
+    "falconer": {"sniper"},
+    "faw": {"sniper"},
+    "trapper": {"sniper"},
+    "asura": {"champion"},
+    "combo": {"champion"},
+    "spirit sphere tank": {"champion"},
+    "axe blade build": {"whitesmith"},
+    "axe boom": {"whitesmith"},
+    "axe crit": {"whitesmith"},
+    "cart termination": {"whitesmith"},
+    "breaker utility": {"whitesmith"},
+    "acid bomb": {"creator"},
+    "acid bomb (throw)": {"creator"},
+    "acid bomb creator": {"creator"},
+    "acid demonstration (ad)": {"creator"},
+    "creator (throw)": {"creator"},
+    "throwing": {"creator"},
+    "throw": {"creator"},
+    "bomb": {"creator"},
+    "cart build": {"creator", "whitesmith"},
+    "fs / me": {"high priest"},
+    "me build": {"high priest"},
+    "magnus exorcismus (me)": {"high priest"},
+    "full support healer": {"high priest"},
+    "support healer": {"high priest"},
+    "rider insignia/highpriest/fs/me": {"high priest"},
+    "agi knight": {"lord knight"},
+    "dps paladin": {"paladin"},
+    "sacrifice defender": {"paladin"},
+    "ms/quag": {"professor"},
+    "bolter/diamond dust": {"professor"},
+    "crit / double attack": {"professor"},
+    "magic support": {"professor"},
+    "lov / ms": {"professor", "high wizard"},
+    "remix": {"bard", "dancer"},
+    "remix (dps)": {"bard", "dancer"},
+    "song": {"bard", "dancer"},
+    "song / support": {"bard", "dancer"},
+    "arrow vulcan dps": {"bard", "dancer"},
+    "ensemble": {"bard", "dancer"},
+}
+
+
+def _sanitize_build_for_class(build_val: Any, class_name: Any = "") -> str:
+    """
+    Validates that `build_val` is not a class name, 'General', or a stale build
+    from a different class after a job change. Returns "" when invalid.
+    """
+    val = str(build_val or "").strip()
+    if not val:
+        return ""
+    low = val.lower()
+    if low in _CLASS_NAME_BUILD_BLACKLIST:
+        return ""
+    cls_low = str(class_name or "").strip().lower()
+    if cls_low and low == cls_low:
+        return ""
+    allowed_classes = _EXCLUSIVE_BUILD_ALLOWED_CLASSES.get(low)
+    if allowed_classes and cls_low and cls_low not in allowed_classes:
+        return ""
+    return val
+
+
 def _build_member_extra_stat_updates(
     mem_id: Optional[str],
     target_row: int,
@@ -205,12 +302,23 @@ def _build_member_extra_stat_updates(
     )
     sql_m = next((m for m in (active_sql_members or []) if m.get("id") == mem_id), None)
     if isinstance(sql_m, dict):
-        build_val = str(sql_m.get("build_type") or "").strip()
-        if build_val and not any(u.get("range") == f"D{target_row}" for u in extra_updates):
-            extra_updates.append({
-                "range": f"D{target_row}",
-                "values": [[sheets.sanitize_sheet_cell_text(build_val)]],
-            })
+        sql_cls = str(sql_m.get("class") or sql_m.get("main_class") or "").strip()
+        raw_build = str(sql_m.get("build_type") or "").strip()
+        build_val = _sanitize_build_for_class(raw_build, sql_cls)
+        if not any(u.get("range") == f"D{target_row}" for u in extra_updates):
+            if build_val:
+                extra_updates.append({
+                    "range": f"D{target_row}",
+                    "values": [[sheets.sanitize_sheet_cell_text(build_val)]],
+                })
+            elif sheet_rows and 0 <= target_row - 2 < len(sheet_rows):
+                full_r = sheet_rows[target_row - 2].get("full_row") or []
+                sheet_bld = str(full_r[3] or "").strip() if len(full_r) > 3 else ""
+                if sheet_bld and not _sanitize_build_for_class(sheet_bld, sql_cls):
+                    extra_updates.append({
+                        "range": f"D{target_row}",
+                        "values": [[""]],
+                    })
         effective_ult = _resolve_effective_has_ultimate(sql_m, st_dict)
         if effective_ult is not None:
             has_ult = bool(effective_ult)

@@ -51,6 +51,7 @@ export function GuildImportModal({
   const [file, setFile] = useState<File | null>(null);
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
+  const [isImportCompleted, setIsImportCompleted] = useState(false);
   const [reviewOnly, setReviewOnly] = useState<boolean>(false);
   const [preview, setPreview] = useState<GuildImportPreview | null>(null);
   const [resolutions, setResolutions] = useState<ImportResolutions>({
@@ -65,7 +66,9 @@ export function GuildImportModal({
   const [searchQuery, setSearchQuery] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const isGodAdmin = isGodAdminAccount(authUser);
+  const canConfirmAsAdmin =
+    Boolean(authUser && ["admin", "superadmin", "godadmin"].includes((authUser.role || "").toLowerCase())) ||
+    isGodAdminAccount(authUser);
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -135,6 +138,7 @@ export function GuildImportModal({
     }
 
     setFile(selected);
+    setIsImportCompleted(false);
     setErrorNotice(null);
     setSuccessNotice(null);
     setPreview(null);
@@ -183,6 +187,7 @@ export function GuildImportModal({
   };
 
   const handleResolveRename = async (csvPlayer: string, candidate: SuggestedCandidate) => {
+    setIsImportCompleted(false);
     const next: ImportResolutions = {
       csvDecisions: {
         ...resolutions.csvDecisions,
@@ -199,7 +204,23 @@ export function GuildImportModal({
     }
   };
 
+  const handleResolveReactivate = async (csvPlayer: string, inactiveMemberId: string) => {
+    setIsImportCompleted(false);
+    const next: ImportResolutions = {
+      ...resolutions,
+      csvDecisions: {
+        ...resolutions.csvDecisions,
+        [csvPlayer]: { action: "reactivate", csvPlayer, targetMemberId: inactiveMemberId },
+      },
+    };
+    setResolutions(next);
+    if (file) {
+      await uploadAndPreview(file, next);
+    }
+  };
+
   const handleResolveNewMember = async (csvPlayer: string) => {
+    setIsImportCompleted(false);
     const next: ImportResolutions = {
       ...resolutions,
       csvDecisions: {
@@ -214,6 +235,7 @@ export function GuildImportModal({
   };
 
   const handleResolveInactive = async (memberId: string) => {
+    setIsImportCompleted(false);
     const next: ImportResolutions = {
       ...resolutions,
       missingDecisions: {
@@ -228,6 +250,7 @@ export function GuildImportModal({
   };
 
   const handleResetResolution = async (csvPlayer?: string, memberId?: string) => {
+    setIsImportCompleted(false);
     const nextCsv = { ...resolutions.csvDecisions };
     const nextMiss = { ...resolutions.missingDecisions };
     if (csvPlayer) {
@@ -254,6 +277,7 @@ export function GuildImportModal({
 
   const handleAutoFillHighConfidence = async () => {
     if (!preview) return;
+    setIsImportCompleted(false);
     const nextCsv = { ...resolutions.csvDecisions };
     const nextMiss = { ...resolutions.missingDecisions };
 
@@ -299,6 +323,7 @@ export function GuildImportModal({
       }
 
       setSuccessNotice(data.message || "Authoritative guild snapshot successfully accepted.");
+      setIsImportCompleted(true);
       localStorage.removeItem(DRAFT_STORAGE_KEY);
       if (onImportSuccess) {
         onImportSuccess();
@@ -436,6 +461,9 @@ export function GuildImportModal({
                     onClick={() => {
                       setFile(null);
                       setPreview(null);
+                      setIsImportCompleted(false);
+                      setErrorNotice(null);
+                      setSuccessNotice(null);
                       setResolutions({ csvDecisions: {}, missingDecisions: {} });
                     }}
                     className="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition"
@@ -665,12 +693,38 @@ export function GuildImportModal({
                                     Rename: {rec.resolution.targetIgn}
                                   </span>
                                 )}
+                                {rec.resolution?.action === "reactivate" && (
+                                  <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] rounded-full font-semibold">
+                                    Set Active: {rec.resolution.targetIgn || rec.player}
+                                  </span>
+                                )}
                                 {rec.resolution?.action === "new_member" && (
                                   <span className="px-2 py-0.5 bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] rounded-full font-semibold">
                                     New Recruit
                                   </span>
                                 )}
                               </div>
+
+                              {/* Existing Inactive Member Prompt */}
+                              {rec.inactiveMatch && !isResolved && (
+                                <div className="mt-3 p-2.5 rounded-lg border bg-amber-500/10 border-amber-500/30">
+                                  <div className="text-[11px] text-amber-300 font-semibold flex items-center justify-between">
+                                    <span>Existing Inactive Member Found:</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded border bg-amber-500/20 text-amber-200 border-amber-500/40 font-semibold">
+                                      Status: Inactive
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-semibold text-slate-200 mt-1">
+                                    {rec.inactiveMatch.ign}{" "}
+                                    <span className="text-slate-400 font-normal">
+                                      ({rec.inactiveMatch.mainClass}, Gear: {rec.inactiveMatch.currentGearScore.toLocaleString()})
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-amber-200/80 mt-1">
+                                    Click <strong>Change to Active</strong> below if you want to reactivate this member.
+                                  </div>
+                                </div>
+                              )}
 
                               {/* Candidate Suggestions */}
                               {topCandidate && !isResolved && (
@@ -712,6 +766,16 @@ export function GuildImportModal({
                               {/* Decision Action Buttons & Manual Change IGN Selector */}
                               <div className="space-y-2 mt-3 pt-2 border-t border-slate-800/80">
                                 <div className="flex flex-wrap items-center gap-2">
+                                  {rec.inactiveMatch && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResolveReactivate(rec.player, rec.inactiveMatch!.memberId)}
+                                      className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs rounded-lg transition cursor-pointer font-semibold"
+                                    >
+                                      <UserCheck className="w-3.5 h-3.5" />
+                                      Change to Active
+                                    </button>
+                                  )}
                                   {topCandidate && (
                                     <button
                                       type="button"
@@ -722,14 +786,16 @@ export function GuildImportModal({
                                       Rename from {topCandidate.ign}
                                     </button>
                                   )}
-                                  <button
-                                    type="button"
-                                    onClick={() => handleResolveNewMember(rec.player)}
-                                    className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg transition flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <UserPlus className="w-3.5 h-3.5" />
-                                    New Member
-                                  </button>
+                                  {!rec.inactiveMatch && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResolveNewMember(rec.player)}
+                                      className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg transition flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <UserPlus className="w-3.5 h-3.5" />
+                                      New Member
+                                    </button>
+                                  )}
                                   {isResolved && (
                                     <button
                                       type="button"
@@ -1026,75 +1092,97 @@ export function GuildImportModal({
         {/* Modal Footer */}
         <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 border-t border-slate-800 bg-slate-950/60">
           <div className="text-xs text-slate-400 flex items-center gap-2">
-            {reviewOnly && (
-              <span className="text-amber-400 font-medium flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 text-amber-400" />
-                Review-Only Mode Active: Confirm & Apply is locked on this deployment.
+            {isImportCompleted ? (
+              <span className="text-emerald-400 font-semibold flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                Import Applied — Authoritative SQL snapshot committed and downstream Sheets synchronization scheduled.
               </span>
-            )}
-            {!reviewOnly && !isGodAdmin && (
-              <span className="flex items-center gap-1.5 text-amber-400">
-                <ShieldAlert className="w-4 h-4" />
-                Confirmation restricted to hidden GodAdmin (meowi).
-              </span>
-            )}
-            {!reviewOnly && preview && preview.summary.unresolvedCount > 0 && (
-              <span className="text-amber-400 font-medium">
-                {preview.summary.unresolvedCount} records require review before confirmation is unlocked.
-              </span>
-            )}
-            {!reviewOnly && preview && preview.summary.expectedFinalActiveCount > 150 && (
-              <span className="text-rose-400 font-medium">
-                Active member ceiling exceeded (max 150).
-              </span>
-            )}
-            {!reviewOnly && preview && preview.summary.canConfirm && isGodAdmin && (
-              <span className="text-emerald-400 flex items-center gap-1">
-                <Check className="w-4 h-4" />
-                All {preview.summary.totalInExport} records resolved. Ready for authoritative confirmation.
-              </span>
+            ) : (
+              <>
+                {reviewOnly && (
+                  <span className="text-amber-400 font-medium flex items-center gap-1.5">
+                    <ShieldAlert className="w-4 h-4 text-amber-400" />
+                    Review-Only Mode Active: Confirm & Apply is locked on this deployment.
+                  </span>
+                )}
+                {!reviewOnly && !canConfirmAsAdmin && (
+                  <span className="flex items-center gap-1.5 text-amber-400">
+                    <ShieldAlert className="w-4 h-4" />
+                    Admin role required to confirm and apply guild import.
+                  </span>
+                )}
+                {!reviewOnly && preview && preview.summary.unresolvedCount > 0 && (
+                  <span className="text-amber-400 font-medium">
+                    {preview.summary.unresolvedCount} records require review before confirmation is unlocked.
+                  </span>
+                )}
+                {!reviewOnly && preview && preview.summary.expectedFinalActiveCount > 150 && (
+                  <span className="text-rose-400 font-medium">
+                    Active member ceiling exceeded (max 150).
+                  </span>
+                )}
+                {!reviewOnly && preview && preview.summary.canConfirm && canConfirmAsAdmin && (
+                  <span className="text-emerald-400 flex items-center gap-1">
+                    <Check className="w-4 h-4" />
+                    All {preview.summary.totalInExport} records resolved. Ready for authoritative confirmation.
+                  </span>
+                )}
+              </>
             )}
           </div>
 
           <div className="flex items-center gap-3">
-            <button
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleConfirmImport}
-              disabled={
-                !preview ||
-                !preview.summary.canConfirm ||
-                !isGodAdmin ||
-                isConfirming ||
-                reviewOnly
-              }
-              className={`flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-lg transition shadow-lg ${
-                !reviewOnly && preview && preview.summary.canConfirm && isGodAdmin && !isConfirming
-                  ? "bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shadow-emerald-500/20"
-                  : "bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed"
-              }`}
-            >
-              {reviewOnly ? (
-                <>
-                  <ShieldAlert className="w-4 h-4 text-amber-400" />
-                  Confirm Locked (Review-Only Mode)
-                </>
-              ) : isConfirming ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  Applying Transactional Import...
-                </>
-              ) : (
-                <>
-                  <Database className="w-4 h-4" />
-                  Confirm & Apply Authoritative Guild Import
-                </>
-              )}
-            </button>
+            {isImportCompleted ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition shadow-lg shadow-emerald-500/20 cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                Done / Close
+              </button>
+            ) : (
+              <>
+                <button
+                  onClick={onClose}
+                  className="px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={handleConfirmImport}
+                  disabled={
+                    !preview ||
+                    !preview.summary.canConfirm ||
+                    !canConfirmAsAdmin ||
+                    isConfirming ||
+                    reviewOnly
+                  }
+                  className={`flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-lg transition shadow-lg ${
+                    !reviewOnly && preview && preview.summary.canConfirm && canConfirmAsAdmin && !isConfirming
+                      ? "bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shadow-emerald-500/20"
+                      : "bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed"
+                  }`}
+                >
+                  {reviewOnly ? (
+                    <>
+                      <ShieldAlert className="w-4 h-4 text-amber-400" />
+                      Confirm Locked (Review-Only Mode)
+                    </>
+                  ) : isConfirming ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      Applying Transactional Import...
+                    </>
+                  ) : (
+                    <>
+                      <Database className="w-4 h-4" />
+                      Confirm & Apply Authoritative Guild Import
+                    </>
+                  )}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>

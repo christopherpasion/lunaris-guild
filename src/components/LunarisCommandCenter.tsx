@@ -92,6 +92,31 @@ export function LunarisCommandCenter({
   const [viewingAsMemberIgn, setViewingAsMemberIgn] = useState<string | null>(null);
 
   const [activeView, setActiveView] = useState<ViewKey>("dashboard");
+  const hasRestoredViewRef = useRef(false);
+
+  useEffect(() => {
+    const validViews: ViewKey[] = [
+      "dashboard",
+      "members",
+      "benchmarks",
+      "attendance",
+      "roster",
+      "auction",
+      "cz",
+      "logs",
+      "roles"
+    ];
+    const saved = getStoredValue("lunaris.activeView.v1");
+    if (saved && validViews.includes(saved as ViewKey)) {
+      setActiveView(saved as ViewKey);
+    }
+    hasRestoredViewRef.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (!hasRestoredViewRef.current) return;
+    setStoredValue("lunaris.activeView.v1", activeView);
+  }, [activeView]);
 
   useEffect(() => {
     setTelemetryAuthenticated(Boolean(authUser));

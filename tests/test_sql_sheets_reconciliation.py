@@ -1020,4 +1020,40 @@ def test_48_reconcile_derives_ultimate_from_trailblazer_title_like_sugarroll_and
         assert sent_updates["AC3:AD3"] == [[True, "YES"]]
 
 
+def test_49_sanitize_build_for_class_blocks_class_names_and_stale_job_change_builds():
+    """Verify class names and stale pre-job-change builds are stripped and cleared from Column D (BUILD)."""
+    from services.roster_reconciliation import _sanitize_build_for_class, _build_member_extra_stat_updates
+
+    # 1. Class names and 'General' must always sanitize to empty string
+    assert _sanitize_build_for_class("Professor", "Professor") == ""
+    assert _sanitize_build_for_class("High Priest", "High Priest") == ""
+    assert _sanitize_build_for_class("Bard", "Bard") == ""
+    assert _sanitize_build_for_class("Druid", "Professor") == ""
+    assert _sanitize_build_for_class("General", "High Priest") == ""
+
+    # 2. Stale builds from a previous class after a job change must sanitize to empty string
+    assert _sanitize_build_for_class("Double Dagger", "Professor") == ""
+    assert _sanitize_build_for_class("LOV / SG", "High Priest") == ""
+    assert _sanitize_build_for_class("Arcanist", "Creator") == ""
+    assert _sanitize_build_for_class("Falcon (ADL)", "Bard") == ""
+
+    # 3. Valid builds for the member's current class must be preserved
+    assert _sanitize_build_for_class("FS / ME", "High Priest") == "FS / ME"
+    assert _sanitize_build_for_class("MS/Quag", "Professor") == "MS/Quag"
+    assert _sanitize_build_for_class("Double Dagger", "Assassin X") == "Double Dagger"
+    assert _sanitize_build_for_class("LOV / SG", "High Wizard") == "LOV / SG"
+
+    # 4. _build_member_extra_stat_updates clears Column D when Sheet cell holds a class name or stale build
+    active_sql = [
+        {"id": "uuid-duck", "ign": "DUCK", "class": "Professor", "build_type": "Double Dagger"},
+    ]
+    sheet_rows = [
+        {"row": 2, "full_row": ["DUCK", "Professor", "69094", "Double Dagger"]},
+    ]
+    updates = _build_member_extra_stat_updates("uuid-duck", 2, {"uuid-duck": {"stats": {}}}, active_sql, sheet_rows)
+    d2_update = next((u for u in updates if u["range"] == "D2"), None)
+    assert d2_update == {"range": "D2", "values": [[""]]}
+
+
+
 
