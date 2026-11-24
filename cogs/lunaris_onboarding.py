@@ -280,6 +280,13 @@ async def notify_recruit_via_dm_or_channel(
     stats_channel_id = getattr(config, "STATS_CHECK_CHANNEL_ID", 1562141810204082348)
     welcome_channel_id = getattr(config, "WELCOME_CHANNEL_ID", 1340005803934875648)
     mgmt_channel_id = getattr(config, "GUILD_MANAGEMENT_CHANNEL_ID", 1556057601622544415)
+    portal_channel_id = getattr(config, "MEMBER_PORTAL_CHANNEL_ID", 1564007896180592740)
+    auction_channel_id = getattr(config, "GUILD_AUCTION_CHANNEL_ID", 1556068360784191588)
+    cz_channel_id = getattr(config, "CALAMITY_ZONE_CHANNEL_ID", 1567819500416536678)
+    loa_channel_id = getattr(config, "LOA_CHANNEL_ID", 1556059862306259025)
+    job_change_channel_id = getattr(config, "JOB_AND_NAME_CHANGE_CHANNEL_ID", 1556069573168726096)
+    web_url = (getattr(config, "WEB_URL", "") or "https://www.lunaris-guild.online").rstrip("/")
+    is_romc = "ROMC" in (game or "").upper()
 
     result = {
         "success": False,
@@ -303,7 +310,8 @@ async def notify_recruit_via_dm_or_channel(
                 logger.debug(f"Could not deliver applicant-missing notice: {e_warn}")
         return result
 
-    if "ROMC" in game.upper():
+    dm_view: Optional[discord.ui.View] = None
+    if is_romc:
         dm_embed = discord.Embed(
             title="🌙 Welcome to LUNARIS Guild! (ROMC)",
             description=(
@@ -326,19 +334,41 @@ async def notify_recruit_via_dm_or_channel(
                 f"⚔️ **Assigned Role**: `@Member - RONW`\n"
                 f"🧙 **Class**: {get_class_emoji_str(class_name)} `{class_name}`\n"
                 f"🏷️ **IGN**: `{ign}`\n\n"
+                f"### 🌐 Step 1: Register & Sign In on the LUNARIS Website\n"
+                f"We have an official guild web portal at **{web_url}**!\n"
+                f"• Go to <#{portal_channel_id}> and click **`🌐 1-Click Login / PIN`** (or **`🔐 Set Web Password`** to set permanent credentials), **OR**\n"
+                f"• Open **{web_url}** and click **`Login with Discord`**.\n\n"
                 f"### 📊 Mandatory Next Step: Stat Registration\n"
-                f"Please head over to <#{stats_channel_id}> to upload your character stats:\n"
-                f"1. Open your in-game Character Info / Stat attributes.\n"
-                f"2. Upload or drag & drop screenshots of your stats into <#{stats_channel_id}>.\n"
-                f"3. Our OCR scanner bot will automatically log your gear rating, enhancements, and combat stats into the master roster!"
+                f"Add and keep your character stats updated using either method:\n"
+                f"1. **On the Website (`Stats` Tab)**: Upload your in-game Character Info screenshots (our AI OCR auto-fills your stats!), toggle **Ultimate Skill / Hydra Card / Skel Worker Card**, and click **Save**.\n"
+                f"2. **In Discord (<#{stats_channel_id}>)**: Drag & drop your stat screenshots into <#{stats_channel_id}> for automatic OCR roster logging.\n\n"
+                f"### ⚔️ Step 3: Guild Tools & Essential Channels\n"
+                f"• **War Deployment**: Check your WoE / Guild League squad & party assignment on the website's **Deployment** tab.\n"
+                f"• **Guild Auction**: Bid on boss drops at **{web_url}/auction** or <#{auction_channel_id}>.\n"
+                f"• **Calamity Zone**: Join carry queues at **{web_url}/cz** or <#{cz_channel_id}>.\n"
+                f"• **LOA & IGN / Job Changes**: Submit via the website or in <#{loa_channel_id}> & <#{job_change_channel_id}>."
             ),
             color=0x2ecc71
         )
         dm_embed.set_footer(text="LUNARIS Guild • Ragnarok: The New World")
+        try:
+            dm_view = discord.ui.View()
+            dm_view.add_item(
+                discord.ui.Button(
+                    label="Open LUNARIS Website",
+                    style=discord.ButtonStyle.link,
+                    url=web_url,
+                )
+            )
+        except Exception:
+            dm_view = None
 
     # 1. Attempt private DM first
     try:
-        await member.send(embed=dm_embed)
+        send_kwargs: Dict[str, Any] = {"embed": dm_embed}
+        if dm_view is not None:
+            send_kwargs["view"] = dm_view
+        await member.send(**send_kwargs)
         logger.info(f"📨 Sent welcome DM to {member} ({ign}).")
         result["success"] = True
         result["dm_sent"] = True
@@ -368,8 +398,8 @@ async def notify_recruit_via_dm_or_channel(
         except Exception as e_lookup:
             logger.debug(f"Could not resolve ticket channel for app #{app_id}: {e_lookup}")
 
-    # Validate that resolved_ticket_ch is a legitimate private ticket/thread and NEVER stats/welcome/management
-    forbidden_channel_ids = {stats_channel_id, welcome_channel_id, mgmt_channel_id}
+    # Validate that resolved_ticket_ch is a legitimate private ticket/thread and NEVER stats/welcome/management/portal
+    forbidden_channel_ids = {stats_channel_id, welcome_channel_id, mgmt_channel_id, portal_channel_id}
     if resolved_ticket_ch and getattr(resolved_ticket_ch, "id", None) not in forbidden_channel_ids:
         # Verify recruit has access to this ticket channel
         has_access = False
@@ -386,10 +416,15 @@ async def notify_recruit_via_dm_or_channel(
 
         if has_access and hasattr(resolved_ticket_ch, "send"):
             try:
-                ticket_msg = (
-                    f"🎉 Welcome {member.mention}! Your application for **LUNARIS ({game})** has been approved!\n"
-                    f"*(Note: Your Discord DMs are closed, so please check <#{stats_channel_id}> to upload your character profile screenshots!)*"
-                )
+                if is_romc:
+                    ticket_msg = (
+                        f"🎉 Welcome {member.mention}! Your application for **LUNARIS ({game})** has been approved!"
+                    )
+                else:
+                    ticket_msg = (
+                        f"🎉 Welcome {member.mention}! Your application for **LUNARIS ({game})** has been approved!\n"
+                        f"*(Note: Your Discord DMs are closed! Visit <#{portal_channel_id}> or **{web_url}** to sign in to the LUNARIS Website, and upload your character stats on the website's **Stats** tab or in <#{stats_channel_id}>!)*"
+                    )
                 await resolved_ticket_ch.send(ticket_msg)
                 logger.info(f"Notified recruit {member} in private ticket channel {resolved_ticket_ch.id}.")
                 result["success"] = True
@@ -406,7 +441,7 @@ async def notify_recruit_via_dm_or_channel(
             admin_notice = (
                 f"⚠️ **DM Delivery Notice**: {member.mention}'s Discord DMs are closed. "
                 f"They could not be contacted automatically by DM.\n"
-                f"Please manually remind them to upload their character profile screenshots in <#{stats_channel_id}>."
+                f"Please manually remind them to sign in via <#{portal_channel_id}> (`{web_url}`) and upload their character profile screenshots on the website or in <#{stats_channel_id}>."
             )
             await interaction.followup.send(admin_notice, ephemeral=True)
             result["admin_notified"] = True

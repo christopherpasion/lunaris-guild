@@ -429,3 +429,55 @@ async def test_review_card_records_accurate_contact_status(mock_discord_setup):
 
     # #stats-check is 100% clean
     ctx["stats_channel"].send.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_ronw_welcome_dm_and_portal_desk_include_website_tutorial_and_link_button(mock_discord_setup):
+    """
+    Verifies RONW Approval Welcome PM and #member-portal sticky desk include:
+    1. Step-by-step Website Login & Registration tutorial (#member-portal + Login with Discord)
+    2. Stat upload + Ultimate / Hydra / Skel Worker toggles tutorial
+    3. Direct 'Open LUNARIS Website' link button
+    """
+    import cogs.profile as profile_mod
+
+    ctx = mock_discord_setup
+    res = await lo.notify_recruit_via_dm_or_channel(
+        guild=ctx["guild"],
+        member=ctx["member"],
+        game="RONW",
+        ign="Soraka",
+        class_name="High Priest",
+        interaction=ctx["interaction"],
+    )
+    assert res["dm_sent"] is True
+    sent_kwargs = ctx["member"].send.await_args[1]
+    sent_embed = sent_kwargs["embed"]
+    sent_view = sent_kwargs.get("view")
+
+    assert "Step 1: Register & Sign In on the LUNARIS Website" in sent_embed.description
+    assert "1-Click Login / PIN" in sent_embed.description
+    assert "Ultimate Skill / Hydra Card / Skel Worker Card" in sent_embed.description
+    assert "Step 3: Guild Tools & Essential Channels" in sent_embed.description
+    assert sent_view is not None
+    link_buttons = [
+        item for item in sent_view.children
+        if getattr(item, "style", None) == discord.ButtonStyle.link
+    ]
+    assert len(link_buttons) == 1
+    assert link_buttons[0].label == "Open LUNARIS Website"
+
+    desk_embed = profile_mod.build_portal_desk_embed()
+    assert "Step 1: How to Register & Sign In" in desk_embed.description
+    assert "Step 2: Add Your Character Stats & Toggles" in desk_embed.description
+    assert "Step 3: Guild Tools on the Website" in desk_embed.description
+
+    desk_view = profile_mod.MemberPortalDeskView()
+    assert desk_view.is_persistent() is True
+    desk_links = [
+        item for item in desk_view.children
+        if getattr(item, "style", None) == discord.ButtonStyle.link
+    ]
+    assert len(desk_links) == 1
+    assert desk_links[0].label == "Open LUNARIS Website"
+

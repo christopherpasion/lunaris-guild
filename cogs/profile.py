@@ -3664,10 +3664,18 @@ class MemberPortalPasswordModal(discord.ui.Modal, title="🔐 Set Portal Web Pas
 class MemberPortalDeskView(ResilientView):
     """
     Persistent view for #member-portal allowing active guild members
-    to generate 1-click magic login links, 6-digit PINs, or set web passwords.
+    to generate 1-click magic login links, 6-digit PINs, set web passwords, or open the website directly.
     """
     def __init__(self):
         super().__init__(timeout=None)
+        web_url = (getattr(config, "WEB_URL", "") or "https://www.lunaris-guild.online").rstrip("/")
+        self.add_item(
+            discord.ui.Button(
+                label="Open LUNARIS Website",
+                style=discord.ButtonStyle.link,
+                url=web_url,
+            )
+        )
 
     @discord.ui.button(
         label="1-Click Login / PIN",
@@ -3801,17 +3809,25 @@ class MemberPortalDeskView(ResilientView):
 
 
 def build_portal_desk_embed() -> discord.Embed:
+    web_url = (getattr(config, "WEB_URL", "") or "https://www.lunaris-guild.online").rstrip("/")
+    stats_channel_id = getattr(config, "STATS_CHECK_CHANNEL_ID", 1562141810204082348)
     embed = discord.Embed(
-        title="🛡️ LUNARIS Member Portal Desk",
+        title="🛡️ LUNARIS Member Portal Desk & Quick-Start Guide",
         description=(
-            "Welcome to the official Lunaris Operations & Roster Portal.\n\n"
-            "**Access Features**:\n"
-            "• **War Deployment**: Real-time squad lineups & party assignments\n"
-            "• **Benchmark Analyzer**: Character stats, gear & benchmarks\n"
-            "• **Auction Ledger**: Live drop distribution & bidding queue\n"
-            "• **Character Settings**: In-Game Name history & Job Respecs\n\n"
-            "Click **`1-Click Login / PIN`** to generate an instant access link, or **`Set Web Password`** to configure manual login credentials.\n\n"
-            "⚠️ _Access is strictly restricted to verified active members on the 150-member guild roster._"
+            f"Welcome to the official **LUNARIS Operations & Roster Website** (**{web_url}**).\n\n"
+            f"### 🌐 Step 1: How to Register & Sign In\n"
+            f"• **Instant Login**: Click **`🌐 1-Click Login / PIN`** below to get a direct 1-click sign-in link and 6-digit PIN.\n"
+            f"• **Password Login**: Click **`🔐 Set Web Password`** below to create permanent login credentials for your IGN.\n"
+            f"• **Discord Sign-In**: Or click **`Open LUNARIS Website`** below and choose **`Login with Discord`**.\n\n"
+            f"### 📊 Step 2: Add Your Character Stats & Toggles\n"
+            f"• Open the **`Stats`** tab on the website and upload your in-game Character Info screenshots — our AI OCR scanner auto-fills your stats!\n"
+            f"• Toggle your **Ultimate Skill**, **Hydra Card**, and **Skel Worker Card** badges right on your profile (or drop screenshots in <#{stats_channel_id}>).\n\n"
+            f"### ⚔️ Step 3: Guild Tools on the Website\n"
+            f"• **Deployment**: Check your live WoE / Guild League squad & party assignment.\n"
+            f"• **Guild Auction (`/auction`)**: Browse boss drops, priority rankings, and submit bids.\n"
+            f"• **Calamity Zone (`/cz`)**: Join carry queues and track active runs.\n"
+            f"• **LOA & Settings**: File Leave of Absence notices, update IGNs, or request Job Changes.\n\n"
+            f"⚠️ _Access is strictly restricted to verified active members on the 150-member guild roster._"
         ),
         color=discord.Color.from_rgb(37, 99, 235)
     )
@@ -4308,6 +4324,9 @@ class ProfileCog(commands.Cog):
         # Ensure Sticky Tutorial in #stat-check is refreshed on startup
         asyncio.create_task(self._init_sticky_tutorial_on_startup())
 
+        # Ensure Member Portal Desk in #member-portal is refreshed with latest tutorial & link button on startup
+        asyncio.create_task(self._init_portal_desk_on_startup())
+
     def cog_unload(self):
         """Cancels background tasks on cog unload."""
         self.check_job_revert_reminders.cancel()
@@ -4426,6 +4445,44 @@ class ProfileCog(commands.Cog):
                 await self.repost_sticky_tutorial(chan, force=False)
         except Exception as e:
             logger.warning(f"Could not initialize sticky tutorial on startup: {e}")
+
+    async def _init_portal_desk_on_startup(self):
+        """Updates the existing Member Portal Desk in #member-portal in-place (or posts if missing) on bot startup."""
+        try:
+            await self.bot.wait_until_ready()
+            await asyncio.sleep(3.0)
+            target_id = getattr(config, "MEMBER_PORTAL_CHANNEL_ID", 1564007896180592740)
+            if not target_id:
+                return
+            chan = self.bot.get_channel(target_id)
+            if not chan:
+                try:
+                    chan = await self.bot.fetch_channel(target_id)
+                except Exception:
+                    chan = None
+            if not chan or not hasattr(chan, "history"):
+                return
+
+            embed = build_portal_desk_embed()
+            view = MemberPortalDeskView()
+            bot_uid = getattr(self.bot.user, "id", None)
+            existing_desk_msg = None
+
+            async for msg in chan.history(limit=25):
+                if bot_uid and getattr(msg.author, "id", None) != bot_uid:
+                    continue
+                if msg.embeds and any("LUNARIS MEMBER PORTAL" in (e.title or "").upper() for e in msg.embeds):
+                    existing_desk_msg = msg
+                    break
+
+            if existing_desk_msg:
+                await existing_desk_msg.edit(embed=embed, view=view)
+                logger.info(f"Refreshed Member Portal Desk tutorial in-place in #{getattr(chan, 'name', target_id)} (msg={existing_desk_msg.id}).")
+            else:
+                sent = await chan.send(embed=embed, view=view)
+                logger.info(f"Posted Member Portal Desk tutorial in #{getattr(chan, 'name', target_id)} (msg={sent.id}).")
+        except Exception as e:
+            logger.warning(f"Could not refresh Member Portal Desk on startup: {e}")
 
     def is_job_name_change_channel(self, channel: Any) -> bool:
         """Returns True if the channel is the designated #job-and-name-change channel or matches its name."""
