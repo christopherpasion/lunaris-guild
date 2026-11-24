@@ -5,6 +5,11 @@ import { isGodAdminAccount } from "@/src/lib/godadmin";
 import { parseOfficialGuildExport, compareExportWithSql, type SqlMemberSnapshot, type ImportResolutions } from "@/src/lib/guild-import";
 import { extractClientIp } from "@/src/lib/audit";
 import { validateRequestOrigin } from "@/src/lib/origin-validation";
+import {
+  fetchDiscordGuildRolesSafe,
+  syncMemberDeactivationRoles,
+  syncMemberReactivationRoles,
+} from "@/src/lib/member-discord-roles";
 
 export const dynamic = "force-dynamic";
 
@@ -193,11 +198,12 @@ export async function POST(req: Request) {
     };
 
     const adminClient = supabaseAdmin || supabase;
+    const actorIgn = validatedSession.user.ign || validatedSession.user.username || "Admin";
     const { data: rpcResult, error: rpcErr } = await adminClient.rpc("apply_guild_import_atomic", {
       p_guild_id: callerGuildId,
       p_import_payload: rpcPayload,
-      p_actor_ign: validatedSession.user.username || "GodAdmin",
-      p_actor_role: "godadmin",
+      p_actor_ign: actorIgn,
+      p_actor_role: actorRole || "admin",
       p_client_ip: extractClientIp(req),
       p_user_agent: req.headers.get("user-agent") || null,
     });
@@ -207,6 +213,40 @@ export async function POST(req: Request) {
     }
 
     const resObj = (rpcResult && typeof rpcResult === "object") ? rpcResult : {};
+
+    // 8. Best-effort symmetric Discord role sync for reactivated (Inactive -> Active) & deactivated (Active -> Inactive) members
+    if (!resObj.already_imported) {
+      const reactivatedRows = preview.rows.filter(
+        (r) =>
+          (r.classification === "updated" || r.classification === "returning") &&
+          Boolean(r.discordId) &&
+          r.diffs.some((d) => d.field === "status" && d.oldValue !== "Active" && d.newValue === "Active")
+      );
+      const deactivatedRows = preview.rows.filter(
+        (r) => r.classification === "missing" && Boolean(r.discordId)
+      );
+
+      if (reactivatedRows.length > 0 || deactivatedRows.length > 0) {
+        const guildRolesCache = await fetchDiscordGuildRolesSafe();
+        for (const r of reactivatedRows) {
+          await syncMemberReactivationRoles({
+            discordId: r.discordId,
+            ign: r.player,
+            mainClass: r.normalizedClass,
+            actorIgn,
+            guildRolesCache,
+          });
+        }
+        for (const r of deactivatedRows) {
+          await syncMemberDeactivationRoles({
+            discordId: r.discordId,
+            ign: r.player,
+            actorIgn,
+            guildRolesCache,
+          });
+        }
+      }
+    }
 
     const updatedCount = resObj.updated_count ?? resObj.summary?.updatedCount ?? 0;
     const newMembersCount = resObj.new_count ?? resObj.summary?.newCount ?? 0;

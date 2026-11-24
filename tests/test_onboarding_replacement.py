@@ -373,6 +373,46 @@ class TestOnboardingReplacement(unittest.TestCase):
             self.assertIsNotNone(err)
             self.assertIn("Could not find an active roster entry verified for", err)
 
+    def test_add_new_roster_member_at_row_retries_429_read_quota_via_pacer(self):
+        """Regression test for LUNARIS-BOT-B: open_by_key / get_values 429 Read quota retries and succeeds."""
+        from services.sheets_queue import SheetsTransientError
+
+        mock_sh = MagicMock()
+        mock_db_ws = MagicMock()
+        mock_db_ws.title = "DB"
+        mock_db_ws.get_values.return_value = [[""]]
+        mock_sh.worksheet.return_value = mock_db_ws
+
+        open_attempts = {"count": 0}
+        def flaky_open(_sheet_id):
+            open_attempts["count"] += 1
+            if open_attempts["count"] < 3:
+                raise SheetsTransientError(
+                    "APIError: [429]: Quota exceeded for quota metric 'Read requests'",
+                    status_code=429,
+                    retry_after=0.01,
+                )
+            return mock_sh
+
+        mock_client = MagicMock()
+        mock_client.open_by_key.side_effect = flaky_open
+
+        with patch("services.sheets.get_gspread_client", return_value=mock_client), \
+             patch("services.sheets._guard_sheets_mutation"), \
+             patch("services.sheets.clear_sheet_mapping_cache"), \
+             patch("services.supabase_service.sync_member_profile_to_supabase", return_value=True), \
+             patch("time.sleep"):
+            res = sheets_service.add_new_roster_member_at_row(
+                target_row=3,
+                new_member_data={"ign": "Reed", "class": "High Priest"},
+                officer_name="joshii6593",
+                custom_sheet_id="disposable_test_sheet_id",
+            )
+            self.assertTrue(res["success"])
+            self.assertEqual(res["new_ign"], "Reed")
+            self.assertEqual(open_attempts["count"], 3)
+            self.assertTrue(mock_db_ws.batch_update.called)
+
 
 
 if __name__ == "__main__":

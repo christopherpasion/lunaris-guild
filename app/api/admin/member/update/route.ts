@@ -7,6 +7,7 @@ import { extractClientIp } from "@/src/lib/audit";
 import { validateRequestOrigin } from "@/src/lib/origin-validation";
 import { normalizeMemberRow } from "@/src/lib/members";
 import { getClassRole, normalizeSavedClassName, type ClassName } from "@/src/lib/class-names";
+import { syncMemberDeactivationRoles, syncMemberReactivationRoles } from "@/src/lib/member-discord-roles";
 
 export const dynamic = "force-dynamic";
 
@@ -311,12 +312,36 @@ export async function POST(req: Request) {
       normalized.stats = sanitizedStats;
     }
 
+    const previousStatus = String(existingMember.status || "Active").trim();
+    const nextStatus = String(rpcResult.member?.status || normalized.status || previousStatus).trim();
+    const targetDiscordId = newDiscordId || oldDiscordId;
+    const resolvedMainClass = rpcResult.member?.main_class || normalized.mainClass;
+    let discordRoleSync: any = undefined;
+
+    if (targetDiscordId && previousStatus !== nextStatus) {
+      if (previousStatus !== "Active" && nextStatus === "Active") {
+        discordRoleSync = await syncMemberReactivationRoles({
+          discordId: targetDiscordId,
+          ign: normalized.ign,
+          mainClass: resolvedMainClass,
+          actorIgn: session.ign || "Officer",
+        });
+      } else if (previousStatus === "Active" && nextStatus !== "Active") {
+        discordRoleSync = await syncMemberDeactivationRoles({
+          discordId: targetDiscordId,
+          ign: normalized.ign,
+          actorIgn: session.ign || "Officer",
+        });
+      }
+    }
+
     return NextResponse.json({
       success: true,
+      discordRoleSync,
       member: {
         ...rpcResult.member,
         ...normalized,
-        main_class: rpcResult.member?.main_class || normalized.mainClass
+        main_class: resolvedMainClass
       }
     });
   } catch (err: any) {

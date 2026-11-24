@@ -3963,9 +3963,9 @@ def get_roster_occupancy(custom_sheet_id: Optional[str] = None) -> dict:
         }
 
     try:
-        sh = client.open_by_key(sheet_id)
-        db_ws = sh.worksheet("DB")
-        raw_rows = db_ws.get_values("A2:D151")
+        sh = _paced_call(client.open_by_key, sheet_id)
+        db_ws = _paced_call(sh.worksheet, "DB")
+        raw_rows = _paced_call(db_ws.get_values, "A2:D151")
 
         members = []
         first_blank_row = None
@@ -4075,6 +4075,12 @@ def fuzzy_match_roster_member(query: str, custom_sheet_id: Optional[str] = None)
 _ROSTER_MUTATION_LOCK = threading.RLock()
 
 
+def _paced_call(fn, *args, **kwargs):
+    """Routes a synchronous gspread API call through the global rate pacer with 429/5xx retry backoff."""
+    from services.sheets_queue import pace_sheets_api_call
+    return pace_sheets_api_call(fn, *args, **kwargs)
+
+
 ARCHIVE_HEADERS = [
     "Archived Date",       # Col A (1)
     "Displaced IGN",       # Col B (2)
@@ -4094,25 +4100,26 @@ ARCHIVE_HEADERS = [
 ]
 
 
-def ensure_archive_worksheet(spreadsheet):
+def ensure_archive_worksheet(spreadsheet, worksheets: Optional[list] = None):
     """Finds or creates the ARCHIVE worksheet with full 15-column headers."""
     archive_ws = None
-    for ws in spreadsheet.worksheets():
+    ws_list = worksheets if worksheets is not None else _paced_call(spreadsheet.worksheets)
+    for ws in ws_list:
         if ws.title.strip().upper() == "ARCHIVE":
             archive_ws = ws
             break
 
     if not archive_ws:
-        archive_ws = spreadsheet.add_worksheet(title="ARCHIVE", rows=500, cols=16)
-        archive_ws.update(values=[ARCHIVE_HEADERS], range_name="A1:O1", value_input_option="RAW")
+        archive_ws = _paced_call(spreadsheet.add_worksheet, title="ARCHIVE", rows=500, cols=16)
+        _paced_call(archive_ws.update, values=[ARCHIVE_HEADERS], range_name="A1:O1", value_input_option="RAW")
         return archive_ws
 
     try:
-        existing_headers = archive_ws.row_values(1)
+        existing_headers = _paced_call(archive_ws.row_values, 1)
         if len(existing_headers) < len(ARCHIVE_HEADERS):
             if archive_ws.col_count < len(ARCHIVE_HEADERS):
-                archive_ws.add_cols(len(ARCHIVE_HEADERS) - archive_ws.col_count)
-            archive_ws.update(values=[ARCHIVE_HEADERS], range_name="A1:O1", value_input_option="RAW")
+                _paced_call(archive_ws.add_cols, len(ARCHIVE_HEADERS) - archive_ws.col_count)
+            _paced_call(archive_ws.update, values=[ARCHIVE_HEADERS], range_name="A1:O1", value_input_option="RAW")
     except Exception as e:
         logger.warning(f"Could not verify/expand ARCHIVE tab headers: {e}")
 
@@ -4124,7 +4131,8 @@ def find_durable_archive_record(
     guild_id: Optional[str],
     member_id: str,
     sheet_row: int,
-    operation_id: Optional[str] = None
+    operation_id: Optional[str] = None,
+    worksheets: Optional[list] = None
 ) -> Optional[Dict[str, Any]]:
     """
     Inspects ARCHIVE tab and verifies proof that a specific member and row
@@ -4133,14 +4141,15 @@ def find_durable_archive_record(
     """
     try:
         archive_ws = None
-        for ws in spreadsheet.worksheets():
+        ws_list = worksheets if worksheets is not None else _paced_call(spreadsheet.worksheets)
+        for ws in ws_list:
             if ws.title.strip().upper() == "ARCHIVE":
                 archive_ws = ws
                 break
         if not archive_ws:
             return None
 
-        raw_rows = archive_ws.get_all_values()
+        raw_rows = _paced_call(archive_ws.get_all_values)
         if len(raw_rows) <= 1:
             return None
 
@@ -4211,14 +4220,14 @@ def find_durable_archive_record(
         return None
 
 
-def archive_displaced_member(spreadsheet, member_snapshot: dict) -> bool:
+def archive_displaced_member(spreadsheet, member_snapshot: dict, worksheets: Optional[list] = None) -> bool:
     """
     Appends a displaced member's full snapshot into the ARCHIVE tab with durable identity.
     Checks for existing identical archive record to prevent duplicates on retries,
     while preserving separate legitimate archival events.
     """
     try:
-        archive_ws = ensure_archive_worksheet(spreadsheet)
+        archive_ws = ensure_archive_worksheet(spreadsheet, worksheets=worksheets)
         if not archive_ws:
             return False
 
@@ -4236,6 +4245,7 @@ def archive_displaced_member(spreadsheet, member_snapshot: dict) -> bool:
                 member_id=member_id,
                 sheet_row=sheet_row,
                 operation_id=operation_id,
+                worksheets=worksheets,
             )
             if existing:
                 logger.info(
@@ -4276,7 +4286,7 @@ def archive_displaced_member(spreadsheet, member_snapshot: dict) -> bool:
             sanitize_sheet_cell_text(operation_id),
         ]
 
-        archive_ws.append_row(row, value_input_option="USER_ENTERED", table_range="A1")
+        _paced_call(archive_ws.append_row, row, value_input_option="USER_ENTERED", table_range="A1")
         logger.info(f"💾 Successfully archived displaced member '{member_snapshot.get('ign')}' ({member_id}) to ARCHIVE tab.")
         return True
     except Exception as e:
@@ -4325,7 +4335,7 @@ def _build_guidelines_row_formulas(r: int) -> List[str]:
 def _resolve_aux_row_for_replacement(ws, old_ign: str, fallback_row: int) -> int:
     """Resolves the 1-based row of `old_ign` on an auxiliary worksheet (Guidelines/Attendance), falling back to `fallback_row` in mocks."""
     try:
-        col_a = ws.col_values(1)
+        col_a = _paced_call(ws.col_values, 1)
         if isinstance(col_a, list) and len(col_a) > 1 and all(isinstance(x, str) for x in col_a[:2]):
             target_clean = clean_pilot_name(old_ign).strip().lower()
             for idx, val in enumerate(col_a, start=1):
@@ -4344,7 +4354,7 @@ def _resolve_aux_row_for_new_member(ws, new_ign: str, fallback_row: int, active_
     an active member if the DB tab was sorted independently of the auxiliary tab.
     """
     try:
-        col_a = ws.col_values(1)
+        col_a = _paced_call(ws.col_values, 1)
         if isinstance(col_a, list) and len(col_a) > 1 and all(isinstance(x, str) for x in col_a[:2]):
             new_clean = clean_pilot_name(new_ign).strip().lower()
             for idx, val in enumerate(col_a, start=1):
@@ -4471,14 +4481,14 @@ def sort_db_roster_by_gear_rating(sh, db_ws=None, guild_id: Optional[str] = None
 
 def _clear_attendance_row_history(att_tab, target_row: int, safe_new_ign: str) -> None:
     """Updates Attendance!A{target_row}, preserves standard B:J summary formulas, and clears stale event cells K.. on that row (B05-F13)."""
-    att_tab.update_acell(f"A{target_row}", safe_new_ign)
+    _paced_call(att_tab.update_acell, f"A{target_row}", safe_new_ign)
     try:
         row_vals_fn = getattr(att_tab, "row_values", None)
-        existing_row = row_vals_fn(target_row) if callable(row_vals_fn) else None
+        existing_row = _paced_call(row_vals_fn, target_row) if callable(row_vals_fn) else None
         if not existing_row:
             get_vals_fn = getattr(att_tab, "get_values", None)
             if callable(get_vals_fn):
-                fetched = get_vals_fn(f"A{target_row}:ZZ{target_row}")
+                fetched = _paced_call(get_vals_fn, f"A{target_row}:ZZ{target_row}")
                 existing_row = fetched[0] if fetched and isinstance(fetched, list) else []
         num_cols_to_clear = max(len(existing_row) - 1, 25) if existing_row else 25
         end_col_a1 = gspread.utils.rowcol_to_a1(target_row, num_cols_to_clear + 1)
@@ -4496,7 +4506,8 @@ def _clear_attendance_row_history(att_tab, target_row: int, safe_new_ign: str) -
         ]
         extra_clear = [""] * max(num_cols_to_clear - len(att_formulas), 0)
         row_payload = (att_formulas + extra_clear)[:num_cols_to_clear]
-        att_tab.batch_update(
+        _paced_call(
+            att_tab.batch_update,
             [{"range": f"B{target_row}:{end_col_a1}", "values": [row_payload]}],
             value_input_option="USER_ENTERED",
         )
@@ -4537,11 +4548,11 @@ def replace_roster_member(
 
     with _ROSTER_MUTATION_LOCK:
         try:
-            sh = client.open_by_key(sheet_id)
-            db_ws = sh.worksheet("DB")
+            sh = _paced_call(client.open_by_key, sheet_id)
+            db_ws = _paced_call(sh.worksheet, "DB")
 
             # 1. Fetch full row A:AH for occupant verification and complete snapshot (B05-F13, B05-F14)
-            old_row_data = db_ws.get_values(f"A{target_row}:AH{target_row}")
+            old_row_data = _paced_call(db_ws.get_values, f"A{target_row}:AH{target_row}")
             old_cells = old_row_data[0] if old_row_data and len(old_row_data) > 0 else []
 
             actual_ign = str(old_cells[0]).strip() if len(old_cells) > 0 and old_cells[0] else ""
@@ -4566,7 +4577,7 @@ def replace_roster_member(
             new_clean = clean_pilot_name(new_ign).strip().lower()
             new_norm = normalize_ign_string(new_clean)
             try:
-                roster_col_a = db_ws.get_values("A2:A151") or []
+                roster_col_a = _paced_call(db_ws.get_values, "A2:A151") or []
                 if len(roster_col_a) > 1:
                     for idx_zero, r_a in enumerate(roster_col_a):
                         r_num = idx_zero + 2
@@ -4623,8 +4634,10 @@ def replace_roster_member(
                 "stats": stats_dict
             }
 
+            worksheets_list = _paced_call(sh.worksheets)
+
             # 2. Archive displaced member — abort if archiving fails (B05-F13)
-            if not archive_displaced_member(sh, member_snapshot):
+            if not archive_displaced_member(sh, member_snapshot, worksheets=worksheets_list):
                 return {
                     "success": False,
                     "error": f"Failed to archive displaced member '{snapshot_ign}' to ARCHIVE tab; replacement aborted.",
@@ -4635,12 +4648,12 @@ def replace_roster_member(
             gl_cleared = 0
             try:
                 lineup_ws = None
-                for ws in sh.worksheets():
+                for ws in worksheets_list:
                     if ws.title.lower() in ("gl", "line-up", "lineup", "guild lineup"):
                         lineup_ws = ws
                         break
                 if lineup_ws:
-                    gl_data = lineup_ws.get_all_values()
+                    gl_data = _paced_call(lineup_ws.get_all_values)
                     gl_updates = []
                     for r_idx, row in enumerate(gl_data):
                         for c_idx, cell in enumerate(row):
@@ -4648,7 +4661,7 @@ def replace_roster_member(
                                 col_letter = gspread.utils.rowcol_to_a1(r_idx + 1, c_idx + 1)
                                 gl_updates.append({"range": col_letter, "values": [[""]]})
                     if gl_updates:
-                        lineup_ws.batch_update(gl_updates)
+                        _paced_call(lineup_ws.batch_update, gl_updates)
                         gl_cleared = len(gl_updates)
                         logger.info(f"🧹 Cleared '{snapshot_ign}' from {gl_cleared} GL party box slot(s).")
             except Exception as e_gl:
@@ -4659,18 +4672,18 @@ def replace_roster_member(
             try:
                 auction_tab_name = getattr(config, "GUILD_AUCTION_SHEET_TAB", "Guild Auction")
                 auc_ws = None
-                for ws in sh.worksheets():
+                for ws in worksheets_list:
                     if ws.title.lower() == auction_tab_name.lower():
                         auc_ws = ws
                         break
                 if auc_ws:
-                    auc_data = auc_ws.get_all_values()
+                    auc_data = _paced_call(auc_ws.get_all_values)
                     auc_updates = []
                     for r_idx, row in enumerate(auc_data[1:], start=2):
                         if len(row) > 1 and row[1] and clean_pilot_name(row[1]).lower() == target_old_clean:
                             auc_updates.append({"range": f"B{r_idx}", "values": [[""]]})
                     if auc_updates:
-                        auc_ws.batch_update(auc_updates)
+                        _paced_call(auc_ws.batch_update, auc_updates)
                         auc_cleared = len(auc_updates)
                         logger.info(f"🧹 Cleared '{snapshot_ign}' from {auc_cleared} Auction bid slot(s).")
             except Exception as e_auc:
@@ -4686,18 +4699,18 @@ def replace_roster_member(
                 {"range": f"Z{target_row}:AB{target_row}", "values": [["", "", ""]]},
                 {"range": f"AC{target_row}:AH{target_row}", "values": [[False, "", "", "", "", ""]]},
             ]
-            db_ws.batch_update(db_updates, value_input_option="USER_ENTERED")
+            _paced_call(db_ws.batch_update, db_updates, value_input_option="USER_ENTERED")
 
             # 6. Update Guidelines and Attendance tabs (resolve displaced member row by IGN + clear Attendance event history)
             try:
-                gl_tab = sh.worksheet("Guidelines")
+                gl_tab = _paced_call(sh.worksheet, "Guidelines")
                 gl_row = _resolve_aux_row_for_replacement(gl_tab, snapshot_ign, target_row)
-                gl_tab.update_acell(f"A{gl_row}", safe_new_ign)
+                _paced_call(gl_tab.update_acell, f"A{gl_row}", safe_new_ign)
             except Exception:
                 pass
 
             try:
-                att_tab = sh.worksheet("Attendance")
+                att_tab = _paced_call(sh.worksheet, "Attendance")
                 att_row = _resolve_aux_row_for_replacement(att_tab, snapshot_ign, target_row)
                 _clear_attendance_row_history(att_tab, att_row, safe_new_ign)
             except Exception:
@@ -4757,13 +4770,13 @@ def add_new_roster_member_at_row(
 
     with _ROSTER_MUTATION_LOCK:
         try:
-            sh = client.open_by_key(sheet_id)
-            db_ws = sh.worksheet("DB")
+            sh = _paced_call(client.open_by_key, sheet_id)
+            db_ws = _paced_call(sh.worksheet, "DB")
 
             # Verify target_row is currently vacant and new_ign is not duplicated (B05-F14)
             new_clean = clean_pilot_name(new_ign).strip().lower()
             new_norm = normalize_ign_string(new_clean)
-            row_check = db_ws.get_values(f"A{target_row}:A{target_row}") or []
+            row_check = _paced_call(db_ws.get_values, f"A{target_row}:A{target_row}") or []
             current_occupant = str(row_check[0][0]).strip() if row_check and row_check[0] and row_check[0][0] else ""
             if current_occupant and is_valid_member_ign(current_occupant):
                 # Verify if current_occupant is an active SQL member or an inactive ghost
@@ -4785,7 +4798,7 @@ def add_new_roster_member_at_row(
                 else:
                     # Current occupant is Inactive in SQL: archive to ARCHIVE tab and reclaim slot
                     logger.info(f"Target row {target_row} occupied by inactive ghost '{current_occupant}'. Archiving before assigning new member.")
-                    old_row_data = db_ws.get_values(f"A{target_row}:AH{target_row}") or []
+                    old_row_data = _paced_call(db_ws.get_values, f"A{target_row}:AH{target_row}") or []
                     old_full = old_row_data[0] if old_row_data else []
                     snapshot = {
                         "ign": current_occupant,
@@ -4801,14 +4814,14 @@ def add_new_roster_member_at_row(
                     }
                     archive_displaced_member(sh, snapshot)
                     try:
-                        att_ws = sh.worksheet("Attendance")
+                        att_ws = _paced_call(sh.worksheet, "Attendance")
                         ghost_att_row = _resolve_aux_row_for_replacement(att_ws, current_occupant, target_row)
-                        att_ws.update_acell(f"A{ghost_att_row}", "")
+                        _paced_call(att_ws.update_acell, f"A{ghost_att_row}", "")
                     except Exception:
                         pass
 
             try:
-                roster_col_a = db_ws.get_values("A2:A151") or []
+                roster_col_a = _paced_call(db_ws.get_values, "A2:A151") or []
                 if len(roster_col_a) > 1:
                     for idx_zero, r_a in enumerate(roster_col_a):
                         r_num = idx_zero + 2
@@ -4838,7 +4851,7 @@ def add_new_roster_member_at_row(
                 {"range": f"Z{target_row}:AB{target_row}", "values": [["", "", ""]]},
                 {"range": f"AC{target_row}:AH{target_row}", "values": [[False, "", "", "", "", ""]]},
             ]
-            db_ws.batch_update(db_updates, value_input_option="USER_ENTERED")
+            _paced_call(db_ws.batch_update, db_updates, value_input_option="USER_ENTERED")
 
             active_igns_for_aux = None
             try:
@@ -4850,13 +4863,14 @@ def add_new_roster_member_at_row(
                 active_igns_for_aux = None
 
             try:
-                gl_tab = sh.worksheet("Guidelines")
+                gl_tab = _paced_call(sh.worksheet, "Guidelines")
                 gl_row = _resolve_aux_row_for_new_member(gl_tab, safe_new_ign, target_row, active_igns_for_aux)
-                gl_tab.update_acell(f"A{gl_row}", safe_new_ign)
+                _paced_call(gl_tab.update_acell, f"A{gl_row}", safe_new_ign)
                 if isinstance(getattr(gl_tab, "id", None), int):
-                    b_check = gl_tab.get_values(f"B{gl_row}:B{gl_row}", value_render_option="FORMULA") or [[]]
+                    b_check = _paced_call(gl_tab.get_values, f"B{gl_row}:B{gl_row}", value_render_option="FORMULA") or [[]]
                     if not (b_check and b_check[0] and str(b_check[0][0]).startswith("=")):
-                        gl_tab.batch_update(
+                        _paced_call(
+                            gl_tab.batch_update,
                             [{"range": f"B{gl_row}:X{gl_row}", "values": [_build_guidelines_row_formulas(gl_row)]}],
                             value_input_option="USER_ENTERED",
                         )
@@ -4864,7 +4878,7 @@ def add_new_roster_member_at_row(
                 pass
 
             try:
-                att_tab = sh.worksheet("Attendance")
+                att_tab = _paced_call(sh.worksheet, "Attendance")
                 att_row = _resolve_aux_row_for_new_member(att_tab, safe_new_ign, target_row, active_igns_for_aux)
                 _clear_attendance_row_history(att_tab, att_row, safe_new_ign)
             except Exception:
