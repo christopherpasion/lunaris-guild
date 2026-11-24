@@ -716,7 +716,30 @@ class RosterReconciler:
                 "error": "Could not access DB worksheet in Master Roster spreadsheet.",
             }
 
-        raw_rows = pace_sheets_api_call(db_ws.get_values, "A2:AH151") or []
+        raw_rows = None
+        last_read_err = None
+        for attempt in range(max_retries):
+            try:
+                raw_rows = pace_sheets_api_call(db_ws.get_values, "A2:AH151") or []
+                last_read_err = None
+                break
+            except Exception as e_read:
+                last_read_err = e_read
+                logger.warning(
+                    f"DB!A2:AH151 read attempt {attempt+1}/{max_retries} failed: {e_read}. Retrying..."
+                )
+                if attempt < max_retries - 1:
+                    retry_delay = 15 if ("429" in str(e_read) or "Quota exceeded" in str(e_read)) else 2**attempt
+                    time.sleep(retry_delay)
+
+        if raw_rows is None or last_read_err is not None:
+            err_text = f"Failed to read DB!A2:AH151 from Google Sheets after {max_retries} attempts: {last_read_err}"
+            logger.warning(err_text)
+            return {
+                "success": False,
+                "status": "sheets_read_error",
+                "error": err_text,
+            }
 
         # 3. Analyze Sheet Rows
         sheet_rows: List[Dict[str, Any]] = []

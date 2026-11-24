@@ -1055,5 +1055,30 @@ def test_49_sanitize_build_for_class_blocks_class_names_and_stale_job_change_bui
     assert d2_update == {"range": "D2", "values": [[""]]}
 
 
+def test_50_get_values_500_internal_error_returns_sheets_read_error_gracefully():
+    """Verify persistent Google Sheets 500 error on DB!A2:AH151 read returns sheets_read_error instead of crashing (LUNARIS-BOT-A)."""
+    mock_active = [
+        {"id": "uuid-1", "ign": "Espi", "class": "Creator", "previous_igns": []},
+    ]
+    with patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 1, "is_full": False}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.sheets.get_gspread_client") as mock_client, \
+         patch("time.sleep"):
+        sh = MagicMock()
+        ws = MagicMock()
+        ws.title = "DB"
+        ws.get_values.side_effect = RuntimeError("APIError: [500]: Internal error encountered.")
+        sh.worksheets = MagicMock(return_value=[ws])
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler()
+        res = reconciler.reconcile_sql_to_sheets(dry_run=True, max_retries=2)
+
+        assert res["success"] is False
+        assert res["status"] == "sheets_read_error"
+        assert "500" in res["error"]
+
+
+
 
 
