@@ -3204,6 +3204,14 @@ class AttendanceCog(commands.Cog):
             except Exception as e:
                 logger.warning(f"Failed to sync Left Guild for {after.display_name}: {e}")
 
+            try:
+                from cogs.lunaris_onboarding import purge_bot_dms_for_user
+                asyncio.create_task(
+                    purge_bot_dms_for_user(self.bot, after.id, guild=after.guild, reason="lost_ronw_role")
+                )
+            except Exception as e_purge:
+                logger.debug(f"Could not schedule bot DM purge for {after.id}: {e_purge}")
+
         elif not had_role and has_role:
             rec = resolve_verified_member_record(after.id)
             if not rec:
@@ -3273,6 +3281,14 @@ class AttendanceCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
+        try:
+            from cogs.lunaris_onboarding import purge_bot_dms_for_user
+            asyncio.create_task(
+                purge_bot_dms_for_user(self.bot, member.id, guild=member.guild, reason="left_discord_server")
+            )
+        except Exception as e_purge:
+            logger.debug(f"Could not schedule bot DM purge on member remove for {member.id}: {e_purge}")
+
         rec = resolve_verified_member_record(member.id)
         if not rec:
             logger.info(

@@ -258,6 +258,145 @@ async def assign_applicant_roles(
     return roles_added
 
 
+def build_ronw_welcome_dm_embed_and_view(ign: str, class_name: str) -> Tuple[discord.Embed, Optional[discord.ui.View]]:
+    """
+    Constructs the canonical RONW 3-step Website & Channel Quick-Start Tutorial embed
+    and 'Open LUNARIS Website' link button view.
+    """
+    stats_channel_id = getattr(config, "STATS_CHECK_CHANNEL_ID", 1562141810204082348)
+    portal_channel_id = getattr(config, "MEMBER_PORTAL_CHANNEL_ID", 1564007896180592740)
+    auction_channel_id = getattr(config, "GUILD_AUCTION_CHANNEL_ID", 1556068360784191588)
+    cz_channel_id = getattr(config, "CALAMITY_ZONE_CHANNEL_ID", 1567819500416536678)
+    loa_channel_id = getattr(config, "LOA_CHANNEL_ID", 1556059862306259025)
+    job_change_channel_id = getattr(config, "JOB_AND_NAME_CHANGE_CHANNEL_ID", 1556069573168726096)
+    web_url = (getattr(config, "WEB_URL", "") or "https://www.lunaris-guild.online").rstrip("/")
+
+    dm_embed = discord.Embed(
+        title="🌙 Welcome to LUNARIS Guild! (RONW)",
+        description=(
+            f"Congratulations **{ign}**! Your application to **LUNARIS** for "
+            f"**Ragnarok: New World (RONW)** has been approved!\n\n"
+            f"⚔️ **Assigned Role**: `@Member - RONW`\n"
+            f"🧙 **Class**: {get_class_emoji_str(class_name)} `{class_name}`\n"
+            f"🏷️ **IGN**: `{ign}`\n\n"
+            f"### 🌐 Step 1: Register & Sign In on the LUNARIS Website\n"
+            f"We have an official guild web portal at **{web_url}**!\n"
+            f"• Go to <#{portal_channel_id}> and click **`🌐 1-Click Login / PIN`** (or **`🔐 Set Web Password`** to set permanent credentials), **OR**\n"
+            f"• Open **{web_url}** and click **`Login with Discord`**.\n\n"
+            f"### 📊 Mandatory Next Step: Stat Registration\n"
+            f"Add and keep your character stats updated using either method:\n"
+            f"1. **On the Website (`Stats` Tab)**: Upload your in-game Character Info screenshots (our AI OCR auto-fills your stats!), toggle **Ultimate Skill / Hydra Card / Skel Worker Card**, and click **Save**.\n"
+            f"2. **In Discord (<#{stats_channel_id}>)**: Drag & drop your stat screenshots into <#{stats_channel_id}> for automatic OCR roster logging.\n\n"
+            f"### ⚔️ Step 3: Guild Tools & Essential Channels\n"
+            f"• **War Deployment**: Check your WoE / Guild League squad & party assignment on the website's **Deployment** tab.\n"
+            f"• **Guild Auction**: Bid on boss drops at **{web_url}/auction** or <#{auction_channel_id}>.\n"
+            f"• **Calamity Zone**: Join carry queues at **{web_url}/cz** or <#{cz_channel_id}>.\n"
+            f"• **LOA & IGN / Job Changes**: Submit via the website or in <#{loa_channel_id}> & <#{job_change_channel_id}>."
+        ),
+        color=0x2ecc71
+    )
+    dm_embed.set_footer(text="LUNARIS Guild • Ragnarok: The New World")
+
+    dm_view: Optional[discord.ui.View] = None
+    try:
+        dm_view = discord.ui.View()
+        dm_view.add_item(
+            discord.ui.Button(
+                label="Open LUNARIS Website",
+                style=discord.ButtonStyle.link,
+                url=web_url,
+            )
+        )
+    except Exception:
+        dm_view = None
+
+    return dm_embed, dm_view
+
+
+async def purge_bot_dms_for_user(
+    bot: Any,
+    user_id: int,
+    guild: Optional[discord.Guild] = None,
+    limit: int = 50,
+    reason: str = "",
+) -> int:
+    """
+    Deletes all messages authored by this bot inside the user's DM channel when a member leaves the guild.
+    Strictly skips deletion if the user currently holds @Member - RONW, @ROMC Member, or any Officer role.
+    """
+    if not bot or not user_id:
+        return 0
+
+    try:
+        uid = int(user_id)
+    except (ValueError, TypeError):
+        return 0
+
+    try:
+        target_guild = guild or (
+            bot.get_guild(getattr(config, "GUILD_ID", 1313387745241989181))
+            if hasattr(bot, "get_guild")
+            else None
+        )
+        if target_guild and hasattr(target_guild, "get_member"):
+            live_member = target_guild.get_member(uid)
+            if live_member and hasattr(live_member, "roles"):
+                protected_role_ids = {
+                    getattr(config, "MEMBER_RONW_ROLE_ID", 1526892371487227924),
+                    getattr(config, "MEMBER_ROLE_ID", 1526892371487227924),
+                    getattr(config, "MEMBER_ROMC_ROLE_ID", 1340143822113476650),
+                    getattr(config, "OFFICER_ROLE_ID", 1313389172643463209),
+                    getattr(config, "RECRUITER_ROLE_ID", 1559808903665946634),
+                    getattr(config, "BOT_MODERATOR_ROLE_ID", 1559809488637268029),
+                    1527203718595088434,
+                    1533493352043909395,
+                    1556059862348202077,
+                }
+                held_ids = {getattr(r, "id", 0) for r in live_member.roles}
+                if held_ids & protected_role_ids:
+                    logger.info(
+                        f"Skipping Bot DM purge for user {uid}: still holds active/protected guild role(s)."
+                    )
+                    return 0
+
+        user = bot.get_user(uid) if hasattr(bot, "get_user") else None
+        if not user and hasattr(bot, "fetch_user"):
+            try:
+                user = await bot.fetch_user(uid)
+            except Exception:
+                user = None
+        if not user:
+            return 0
+
+        dm_ch = getattr(user, "dm_channel", None)
+        if not dm_ch and hasattr(user, "create_dm"):
+            dm_ch = await user.create_dm()
+        if not dm_ch or not hasattr(dm_ch, "history"):
+            return 0
+
+        bot_uid = getattr(getattr(bot, "user", None), "id", None)
+        deleted = 0
+        async for msg in dm_ch.history(limit=limit):
+            author_id = getattr(getattr(msg, "author", None), "id", None)
+            is_bot_msg = (author_id == bot_uid) if bot_uid else bool(getattr(getattr(msg, "author", None), "bot", False))
+            if is_bot_msg and hasattr(msg, "delete"):
+                try:
+                    await msg.delete()
+                    deleted += 1
+                    await asyncio.sleep(0.25)
+                except (discord.NotFound, discord.Forbidden):
+                    pass
+                except Exception as e_del:
+                    logger.debug(f"Could not delete bot DM message {getattr(msg, 'id', '?')} for {uid}: {e_del}")
+
+        if deleted > 0:
+            logger.info(f"🧹 Purged {deleted} bot DM message(s) for departed user {uid} (reason={reason or 'left_guild'}).")
+        return deleted
+    except Exception as e:
+        logger.debug(f"Bot DM purge skipped/failed for user {uid}: {e}")
+        return 0
+
+
 async def notify_recruit_via_dm_or_channel(
     guild: Optional[discord.Guild],
     member: Optional[discord.Member],
@@ -281,10 +420,6 @@ async def notify_recruit_via_dm_or_channel(
     welcome_channel_id = getattr(config, "WELCOME_CHANNEL_ID", 1340005803934875648)
     mgmt_channel_id = getattr(config, "GUILD_MANAGEMENT_CHANNEL_ID", 1556057601622544415)
     portal_channel_id = getattr(config, "MEMBER_PORTAL_CHANNEL_ID", 1564007896180592740)
-    auction_channel_id = getattr(config, "GUILD_AUCTION_CHANNEL_ID", 1556068360784191588)
-    cz_channel_id = getattr(config, "CALAMITY_ZONE_CHANNEL_ID", 1567819500416536678)
-    loa_channel_id = getattr(config, "LOA_CHANNEL_ID", 1556059862306259025)
-    job_change_channel_id = getattr(config, "JOB_AND_NAME_CHANGE_CHANNEL_ID", 1556069573168726096)
     web_url = (getattr(config, "WEB_URL", "") or "https://www.lunaris-guild.online").rstrip("/")
     is_romc = "ROMC" in (game or "").upper()
 
@@ -326,42 +461,7 @@ async def notify_recruit_via_dm_or_channel(
         )
         dm_embed.set_footer(text="LUNARIS Guild • Ragnarok Origin: Classic")
     else:
-        dm_embed = discord.Embed(
-            title="🌙 Welcome to LUNARIS Guild! (RONW)",
-            description=(
-                f"Congratulations **{ign}**! Your application to **LUNARIS** for "
-                f"**Ragnarok: New World (RONW)** has been approved!\n\n"
-                f"⚔️ **Assigned Role**: `@Member - RONW`\n"
-                f"🧙 **Class**: {get_class_emoji_str(class_name)} `{class_name}`\n"
-                f"🏷️ **IGN**: `{ign}`\n\n"
-                f"### 🌐 Step 1: Register & Sign In on the LUNARIS Website\n"
-                f"We have an official guild web portal at **{web_url}**!\n"
-                f"• Go to <#{portal_channel_id}> and click **`🌐 1-Click Login / PIN`** (or **`🔐 Set Web Password`** to set permanent credentials), **OR**\n"
-                f"• Open **{web_url}** and click **`Login with Discord`**.\n\n"
-                f"### 📊 Mandatory Next Step: Stat Registration\n"
-                f"Add and keep your character stats updated using either method:\n"
-                f"1. **On the Website (`Stats` Tab)**: Upload your in-game Character Info screenshots (our AI OCR auto-fills your stats!), toggle **Ultimate Skill / Hydra Card / Skel Worker Card**, and click **Save**.\n"
-                f"2. **In Discord (<#{stats_channel_id}>)**: Drag & drop your stat screenshots into <#{stats_channel_id}> for automatic OCR roster logging.\n\n"
-                f"### ⚔️ Step 3: Guild Tools & Essential Channels\n"
-                f"• **War Deployment**: Check your WoE / Guild League squad & party assignment on the website's **Deployment** tab.\n"
-                f"• **Guild Auction**: Bid on boss drops at **{web_url}/auction** or <#{auction_channel_id}>.\n"
-                f"• **Calamity Zone**: Join carry queues at **{web_url}/cz** or <#{cz_channel_id}>.\n"
-                f"• **LOA & IGN / Job Changes**: Submit via the website or in <#{loa_channel_id}> & <#{job_change_channel_id}>."
-            ),
-            color=0x2ecc71
-        )
-        dm_embed.set_footer(text="LUNARIS Guild • Ragnarok: The New World")
-        try:
-            dm_view = discord.ui.View()
-            dm_view.add_item(
-                discord.ui.Button(
-                    label="Open LUNARIS Website",
-                    style=discord.ButtonStyle.link,
-                    url=web_url,
-                )
-            )
-        except Exception:
-            dm_view = None
+        dm_embed, dm_view = build_ronw_welcome_dm_embed_and_view(ign=ign, class_name=class_name)
 
     # 1. Attempt private DM first
     try:
@@ -2147,6 +2247,20 @@ class AntiMisclickConfirmationView(discord.ui.View):
             asyncio.create_task(trigger_roster_sync_event("member_replaced", {"old_ign": self.displaced_ign, "new_ign": self.new_ign, "row": self.displaced_row}))
         except Exception as e_ev:
             logger.debug(f"Could not trigger event-driven roster sync: {e_ev}")
+
+        # 4c. Auto-purge bot DMs for the displaced member if verified Discord ID is known
+        if verified_uid:
+            try:
+                asyncio.create_task(
+                    purge_bot_dms_for_user(
+                        interaction.client,
+                        int(verified_uid),
+                        guild=interaction.guild,
+                        reason=f"replaced_by_{self.new_ign}",
+                    )
+                )
+            except Exception as e_dm_purge:
+                logger.debug(f"Could not schedule bot DM purge for displaced member {verified_uid}: {e_dm_purge}")
 
         # 5. Send DM / Channel Welcome to incoming recruit
         dm_result = await notify_recruit_via_dm_or_channel(

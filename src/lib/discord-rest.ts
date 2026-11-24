@@ -272,3 +272,60 @@ export async function removeDiscordMemberRole(
     auditLogReason: auditReason
   });
 }
+
+/**
+ * Opens the bot's DM channel with a Discord user and deletes recent messages authored by this bot.
+ * Safe to call even if the user already left the Discord server.
+ */
+export async function purgeDiscordBotDmsForUser(
+  userId: string,
+  options?: DiscordFetchOptions & { limit?: number; botUserId?: string }
+): Promise<number> {
+  const cleanUserId = (userId || "").trim();
+  if (!/^\d{5,22}$/.test(cleanUserId)) return 0;
+
+  const limit = Math.min(Math.max(options?.limit ?? 30, 1), 100);
+  const configuredBotId = (
+    options?.botUserId ||
+    process.env.DISCORD_CLIENT_ID ||
+    "1556140913510711296"
+  ).trim();
+
+  try {
+    const dmRes = await discordBotFetch("/users/@me/channels", {
+      ...options,
+      method: "POST",
+      body: JSON.stringify({ recipient_id: cleanUserId }),
+    });
+    if (!dmRes.ok) return 0;
+
+    const dmChannel: { id?: string } = await dmRes.json();
+    if (!dmChannel?.id) return 0;
+
+    const msgsRes = await discordBotFetch(`/channels/${dmChannel.id}/messages?limit=${limit}`, {
+      ...options,
+      method: "GET",
+    });
+    if (!msgsRes.ok) return 0;
+
+    const messages: Array<{ id?: string; author?: { id?: string; bot?: boolean } }> = await msgsRes.json();
+    if (!Array.isArray(messages)) return 0;
+
+    let deletedCount = 0;
+    for (const msg of messages) {
+      if (!msg?.id || !msg.author?.bot) continue;
+      if (configuredBotId && msg.author.id !== configuredBotId) continue;
+
+      const delRes = await discordBotFetch(`/channels/${dmChannel.id}/messages/${msg.id}`, {
+        ...options,
+        method: "DELETE",
+      });
+      if (delRes.ok || delRes.status === 204) {
+        deletedCount++;
+      }
+    }
+    return deletedCount;
+  } catch {
+    return 0;
+  }
+}

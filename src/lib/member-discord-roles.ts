@@ -18,6 +18,7 @@ import {
   addDiscordMemberRole,
   getDiscordGuildMember,
   getDiscordGuildRoles,
+  purgeDiscordBotDmsForUser,
   removeDiscordMemberRole,
 } from "@/src/lib/discord-rest";
 
@@ -47,6 +48,7 @@ export interface DiscordRoleSyncOutcome {
   reason?: string;
   rolesAdded: string[];
   rolesRemoved: string[];
+  dmsPurgedCount?: number;
   skippedForRomcExclusivity?: boolean;
 }
 
@@ -355,12 +357,20 @@ export async function syncMemberDeactivationRoles(params: {
       botToken: cfg.botToken,
     });
     if (!memberRes.ok) {
+      let dmsPurgedCount = 0;
+      if (memberRes.status === 404) {
+        // User already left the Discord server -> still purge bot DMs
+        dmsPurgedCount = await purgeDiscordBotDmsForUser(cleanDiscordId, {
+          botToken: cfg.botToken,
+        });
+      }
       return {
         attempted: true,
-        synced: false,
+        synced: memberRes.status === 404 && dmsPurgedCount > 0,
         reason: `member_lookup_${memberRes.status}`,
         rolesAdded,
         rolesRemoved,
+        dmsPurgedCount,
       };
     }
 
@@ -409,21 +419,28 @@ export async function syncMemberDeactivationRoles(params: {
       }
     }
 
-    // 3. Assign @Visitor only if member does not hold @ROMC Member or any Officer role
+    // 3. Assign @Visitor and purge bot DMs only if member does not hold @ROMC Member or any Officer role
     const hasRomc = Boolean(cfg.romcRoleId && heldRoles.has(cfg.romcRoleId));
     const hasOfficer = Array.from(UNIFIED_OFFICER_ROLE_IDS).some((id) => heldRoles.has(id));
-    if (!hasRomc && !hasOfficer && cfg.visitorRoleId && !heldRoles.has(cfg.visitorRoleId)) {
-      const addVisRes = await addDiscordMemberRole(
-        cfg.guildId,
-        cleanDiscordId,
-        cfg.visitorRoleId,
-        `LUNARIS Demoted to Visitor after Inactive transition (${params.ign}) by ${actorLabel}`,
-        { botToken: cfg.botToken }
-      );
-      if (addVisRes.ok) {
-        rolesAdded.push(cfg.visitorRoleId);
-        heldRoles.add(cfg.visitorRoleId);
+    let dmsPurgedCount = 0;
+    if (!hasRomc && !hasOfficer) {
+      if (cfg.visitorRoleId && !heldRoles.has(cfg.visitorRoleId)) {
+        const addVisRes = await addDiscordMemberRole(
+          cfg.guildId,
+          cleanDiscordId,
+          cfg.visitorRoleId,
+          `LUNARIS Demoted to Visitor after Inactive transition (${params.ign}) by ${actorLabel}`,
+          { botToken: cfg.botToken }
+        );
+        if (addVisRes.ok) {
+          rolesAdded.push(cfg.visitorRoleId);
+          heldRoles.add(cfg.visitorRoleId);
+        }
       }
+
+      dmsPurgedCount = await purgeDiscordBotDmsForUser(cleanDiscordId, {
+        botToken: cfg.botToken,
+      });
     }
 
     try {
@@ -437,6 +454,7 @@ export async function syncMemberDeactivationRoles(params: {
       synced: true,
       rolesAdded,
       rolesRemoved,
+      dmsPurgedCount,
       skippedForRomcExclusivity: hasRomc,
     };
   } catch (err: any) {

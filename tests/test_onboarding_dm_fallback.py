@@ -481,3 +481,66 @@ async def test_ronw_welcome_dm_and_portal_desk_include_website_tutorial_and_link
     assert len(desk_links) == 1
     assert desk_links[0].label == "Open LUNARIS Website"
 
+
+@pytest.mark.anyio
+async def test_purge_bot_dms_for_user_deletes_bot_messages_and_protects_active_roles():
+    """
+    Verifies purge_bot_dms_for_user:
+    1. Deletes bot-authored messages in a departed user's DM channel while leaving user messages untouched.
+    2. Skips deletion and returns 0 if the user still holds @Member - RONW, @ROMC Member, or an Officer role.
+    """
+    bot = MagicMock()
+    bot.user = MagicMock()
+    bot.user.id = 1556140913510711296
+
+    bot_msg_1 = MagicMock()
+    bot_msg_1.id = 1001
+    bot_msg_1.author = MagicMock(id=1556140913510711296, bot=True)
+    bot_msg_1.delete = AsyncMock()
+
+    user_msg = MagicMock()
+    user_msg.id = 1002
+    user_msg.author = MagicMock(id=777888999, bot=False)
+    user_msg.delete = AsyncMock()
+
+    bot_msg_2 = MagicMock()
+    bot_msg_2.id = 1003
+    bot_msg_2.author = MagicMock(id=1556140913510711296, bot=True)
+    bot_msg_2.delete = AsyncMock()
+
+    async def _fake_history(limit=50):
+        for m in (bot_msg_1, user_msg, bot_msg_2):
+            yield m
+
+    dm_ch = MagicMock()
+    dm_ch.history = _fake_history
+
+    target_user = MagicMock()
+    target_user.dm_channel = dm_ch
+    bot.get_user = MagicMock(return_value=target_user)
+
+    guild = MagicMock(spec=discord.Guild)
+
+    # Case 1: Protected user (still holds @ROMC Member) -> must NOT delete any DM
+    romc_role = MagicMock()
+    romc_role.id = 1340143822113476650
+    protected_member = MagicMock()
+    protected_member.roles = [romc_role]
+    guild.get_member = MagicMock(return_value=protected_member)
+
+    skipped_count = await lo.purge_bot_dms_for_user(bot, 777888999, guild=guild, reason="test_protected")
+    assert skipped_count == 0
+    bot_msg_1.delete.assert_not_called()
+    bot_msg_2.delete.assert_not_called()
+
+    # Case 2: Departed user (not in guild / no protected roles) -> deletes bot messages only
+    guild.get_member = MagicMock(return_value=None)
+    with patch("asyncio.sleep", new=AsyncMock()):
+        deleted_count = await lo.purge_bot_dms_for_user(bot, 777888999, guild=guild, reason="left_discord_server")
+
+    assert deleted_count == 2
+    bot_msg_1.delete.assert_awaited_once()
+    bot_msg_2.delete.assert_awaited_once()
+    user_msg.delete.assert_not_called()
+
+

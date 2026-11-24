@@ -9,6 +9,7 @@ const { mockSupabase, mockDiscordCalls } = vi.hoisted(() => {
     mockDiscordCalls: {
       addedRoles: [] as Array<{ guildId: string; userId: string; roleId: string }>,
       removedRoles: [] as Array<{ guildId: string; userId: string; roleId: string }>,
+      purgedDmUsers: [] as string[],
       memberRolesByUser: {} as Record<string, string[]>,
       guildRoles: [
         { id: "1526892371487227924", name: "Member - RONW" },
@@ -59,6 +60,10 @@ vi.mock("@/src/lib/discord-rest", () => ({
     mockDiscordCalls.removedRoles.push({ guildId, userId, roleId });
     return new Response(null, { status: 204 });
   }),
+  purgeDiscordBotDmsForUser: vi.fn(async (userId: string) => {
+    mockDiscordCalls.purgedDmUsers.push(userId);
+    return 2;
+  }),
 }));
 
 import { validateServerSession } from "@/src/lib/auth";
@@ -84,6 +89,7 @@ describe("Symmetric Discord Role Sync on Inactive <-> Active Transitions", () =>
     process.env.ENABLE_GUILD_IMPORT_APPLY = "true";
     mockDiscordCalls.addedRoles = [];
     mockDiscordCalls.removedRoles = [];
+    mockDiscordCalls.purgedDmUsers = [];
     mockDiscordCalls.memberRolesByUser = {};
   });
 
@@ -276,12 +282,13 @@ describe("Symmetric Discord Role Sync on Inactive <-> Active Transitions", () =>
     const res = await updateMemberRoute(req);
     expect(res.status).toBe(200);
 
-    // Removes RONW member role + RONW class role, leaves ROMC class role untouched, and adds @Visitor
+    // Removes RONW member role + RONW class role, leaves ROMC class role untouched, adds @Visitor, and purges Bot DMs
     expect(mockDiscordCalls.removedRoles.map((c) => c.roleId)).toEqual([
       "1526892371487227924",
       "role-hp-ronw",
     ]);
     expect(mockDiscordCalls.addedRoles.map((c) => c.roleId)).toEqual(["1356638905910296749"]);
+    expect(mockDiscordCalls.purgedDmUsers).toEqual([regularDiscordId]);
   });
 
   it("4. Guild Import Confirm ('Change to Active' & 'Proposed Inactive') syncs Discord roles symmetrically", async () => {
@@ -398,7 +405,7 @@ describe("Symmetric Discord Role Sync on Inactive <-> Active Transitions", () =>
       roleId: "1356638905910296749",
     });
 
-    // DepartedOne lost @Member - RONW + @High Priest and gained @Visitor
+    // DepartedOne lost @Member - RONW + @High Priest, gained @Visitor, and had Bot DMs purged (while PATS did not)
     expect(mockDiscordCalls.removedRoles).toContainEqual({
       guildId: "1313387745241989181",
       userId: oldActiveDiscordId,
@@ -409,5 +416,6 @@ describe("Symmetric Discord Role Sync on Inactive <-> Active Transitions", () =>
       userId: oldActiveDiscordId,
       roleId: "1356638905910296749",
     });
+    expect(mockDiscordCalls.purgedDmUsers).toEqual([oldActiveDiscordId]);
   });
 });
