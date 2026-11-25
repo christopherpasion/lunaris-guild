@@ -562,7 +562,8 @@ def sync_member_profile_to_supabase(
     ign: str,
     profile_data: Dict[str, Any],
     discord_id: Optional[str] = None,
-    discord_name: Optional[str] = None
+    discord_name: Optional[str] = None,
+    activate_member: bool = False,
 ) -> bool:
     """
     Atomically synchronizes member profile and stat snapshot to Supabase PostgreSQL
@@ -752,13 +753,19 @@ def sync_member_profile_to_supabase(
                     main_class = COALESCE(EXCLUDED.main_class, members.main_class),
                     build_type = COALESCE(NULLIF(EXCLUDED.build_type, ''), members.build_type),
                     role = COALESCE(NULLIF(EXCLUDED.role, ''), members.role),
+                    status = CASE WHEN %s THEN 'Active'::member_status ELSE members.status END,
+                    notes = CASE
+                        WHEN %s AND COALESCE(members.notes, '') ~* '(archived|left guild)' THEN ''
+                        ELSE members.notes
+                    END,
                     performance_score = EXCLUDED.performance_score,
                     updated_at = now()
                 RETURNING id;
             """, (
                 guild_uuid, clean_ign, d_name, d_id, main_class,
                 build_type, "Member", "Active", "Bench",
-                role, 100.0, 0.0, float(perf_score)
+                role, 100.0, 0.0, float(perf_score),
+                bool(activate_member), bool(activate_member)
             ))
             member_row = cur.fetchone()
             if not member_row or not member_row[0]:
@@ -1315,6 +1322,7 @@ def replace_member_in_supabase(
                     build_type = EXCLUDED.build_type,
                     role = EXCLUDED.role,
                     status = 'Active',
+                    notes = EXCLUDED.notes,
                     updated_at = now()
                 RETURNING id;
             """, (
@@ -3161,11 +3169,15 @@ def link_existing_member_discord_id_sql(
                 SET discord_id = %s,
                     discord_name = COALESCE(NULLIF(%s, ''), discord_name),
                     status = %s::member_status,
+                    notes = CASE
+                        WHEN %s = 'Active' AND COALESCE(notes, '') ~* '(archived|left guild)' THEN ''
+                        ELSE notes
+                    END,
                     updated_at = now()
                 WHERE id = %s::uuid
                   AND guild_id = %s
                 RETURNING id, ign, discord_id, discord_name, main_class, role;
-            """, (clean_did, clean_dname, new_status, clean_mid, resolved_guild_id))
+            """, (clean_did, clean_dname, new_status, new_status, clean_mid, resolved_guild_id))
             updated_row = cur.fetchone()
             if not updated_row:
                 return {"success": False, "error": f"Member record {clean_mid} not found"}

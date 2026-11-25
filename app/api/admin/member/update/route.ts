@@ -194,6 +194,18 @@ export async function POST(req: Request) {
       );
     }
 
+    const hasStaleArchivalNote =
+      typeof existingMember.notes === "string" &&
+      /(archived|left guild)/i.test(existingMember.notes);
+    const resolvedNotesParam =
+      notes !== undefined
+        ? typeof notes === "string"
+          ? notes.trim()
+          : ""
+        : status === "Active" && hasStaleArchivalNote
+        ? ""
+        : null;
+
     const rpcArgs = {
       p_member_id: targetMemberId,
       p_guild_id: callerGuildId || existingMember.guild_id,
@@ -206,7 +218,7 @@ export async function POST(req: Request) {
       p_main_team_assignment: mainTeamAssignment ?? null,
       p_discord_name: effectiveDiscordName !== undefined ? (typeof effectiveDiscordName === "string" ? effectiveDiscordName.trim() : null) : null,
       p_discord_id: effectiveDiscordId !== undefined ? (typeof effectiveDiscordId === "string" ? effectiveDiscordId.trim() : null) : null,
-      p_notes: notes !== undefined ? (typeof notes === "string" ? notes.trim() : "") : null,
+      p_notes: resolvedNotesParam,
       p_stats: sanitizedStats,
       p_actor_ign: session.ign || "Officer",
       p_actor_role: session.role || "officer",

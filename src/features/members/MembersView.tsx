@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowDown,
@@ -997,6 +998,46 @@ export function MembersView({
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
   const [selectedDetailMember, setSelectedDetailMember] = useState<Member | null>(null);
   const [quickClassMemberId, setQuickClassMemberId] = useState<string | null>(null);
+  const [quickClassAnchorRect, setQuickClassAnchorRect] = useState<{
+    top: number;
+    bottom: number;
+    left: number;
+    openUpward: boolean;
+  } | null>(null);
+
+  const closeQuickClassMenu = () => {
+    setQuickClassMemberId(null);
+    setQuickClassAnchorRect(null);
+  };
+
+  const toggleQuickClassMenu = (memberId: string, triggerEl: HTMLElement) => {
+    if (quickClassMemberId === memberId) {
+      closeQuickClassMenu();
+      return;
+    }
+    const rect = triggerEl.getBoundingClientRect();
+    const viewportW = typeof window !== "undefined" ? window.innerWidth : 1024;
+    const viewportH = typeof window !== "undefined" ? window.innerHeight : 768;
+    const menuWidth = 208; // w-52
+    const estimatedMenuHeight = 272; // max-h-64 + header/padding
+    const spaceBelow = viewportH - rect.bottom;
+    const spaceAbove = rect.top;
+    const openUpward = spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow;
+    const clampedLeft = Math.max(8, Math.min(rect.left, Math.max(8, viewportW - menuWidth - 8)));
+
+    setQuickClassAnchorRect({
+      top: rect.top,
+      bottom: rect.bottom,
+      left: clampedLeft,
+      openUpward,
+    });
+    setQuickClassMemberId(memberId);
+  };
+
+  const quickClassMember = useMemo(
+    () => (quickClassMemberId ? guildMembers.find((m) => m.id === quickClassMemberId) ?? null : null),
+    [quickClassMemberId, guildMembers]
+  );
   const [feedbackToast, setFeedbackToast] = useState<{
     id: string;
     message: string;
@@ -1040,17 +1081,40 @@ export function MembersView({
     }
   };
 
-  // Click outside to close quick class menu
+  // Click outside, Escape, resize, or outer scroll to close quick class menu
   useEffect(() => {
     if (!quickClassMemberId) return;
     const handleClickOutside = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (!target.closest(".quick-class-dropdown-container")) {
-        setQuickClassMemberId(null);
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest?.(".quick-class-dropdown-container")) {
+        closeQuickClassMenu();
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        closeQuickClassMenu();
+      }
+    };
+    const handleResize = () => {
+      closeQuickClassMenu();
+    };
+    const handleScroll = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.(".quick-class-dropdown-portal")) {
+        return;
+      }
+      closeQuickClassMenu();
+    };
     window.addEventListener("mousedown", handleClickOutside);
-    return () => window.removeEventListener("mousedown", handleClickOutside);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleResize);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
   }, [quickClassMemberId]);
 
   const updateMember = (memberId: string, updater: (member: Member) => Member) => {
@@ -1141,7 +1205,7 @@ export function MembersView({
   };
 
   const handleQuickClassSelect = async (member: Member, newClass: ClassName) => {
-    setQuickClassMemberId(null);
+    closeQuickClassMenu();
     if (newClass === member.mainClass) return;
 
     const prevClass = member.mainClass;
@@ -2080,8 +2144,16 @@ export function MembersView({
                           </div>
                         ) : null}
                       </div>
-                      <div className="shrink-0">
-                        <ClassBadge className={member.mainClass} size="text-[11px] px-1.5 py-0.5" iconSize="w-3 h-3" />
+                      <div className="shrink-0 quick-class-dropdown-container">
+                        <button
+                          type="button"
+                          onClick={(e) => toggleQuickClassMenu(member.id, e.currentTarget)}
+                          className="group/badge inline-flex items-center gap-1 transition active:scale-95 text-left rounded focus:outline-none focus:ring-1 focus:ring-blue-400"
+                          title="Tap to directly change class"
+                        >
+                          <ClassBadge className={member.mainClass} size="text-[11px] px-1.5 py-0.5" iconSize="w-3 h-3" />
+                          <span className="text-[10px] text-slate-500 group-hover/badge:text-blue-300 transition-colors">▾</span>
+                        </button>
                       </div>
                     </div>
 
@@ -2362,53 +2434,13 @@ export function MembersView({
                         <div className="relative inline-block quick-class-dropdown-container">
                           <button
                             type="button"
-                            onClick={() => setQuickClassMemberId(quickClassMemberId === member.id ? null : member.id)}
+                            onClick={(e) => toggleQuickClassMenu(member.id, e.currentTarget)}
                             className="group/badge inline-flex items-center gap-1.5 transition active:scale-95 text-left rounded focus:outline-none focus:ring-1 focus:ring-blue-400"
                             title="Click to directly change class"
                           >
                             <ClassBadge className={member.mainClass} />
                             <span className="text-[10px] text-slate-500 group-hover/badge:text-blue-300 transition-colors">▾</span>
                           </button>
-
-                          {quickClassMemberId === member.id && (
-                            <div className="absolute left-0 top-full mt-1.5 z-50 w-52 max-h-64 overflow-y-auto rounded-lg border border-slate-700 bg-slate-950 p-1.5 shadow-2xl">
-                              <div className="px-2 py-1 text-[10px] uppercase font-bold text-slate-400 border-b border-slate-800 mb-1 flex items-center justify-between">
-                                <span>Change Class</span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setQuickClassMemberId(null);
-                                  }}
-                                  className="text-slate-400 hover:text-white"
-                                >
-                                  ✕
-                                </button>
-                              </div>
-                              {(Object.keys(classStyles) as ClassName[])
-                                .sort((a, b) => a.localeCompare(b))
-                                .map((cls) => {
-                                  const isSelected = cls === member.mainClass;
-                                  return (
-                                    <button
-                                      key={cls}
-                                      type="button"
-                                      onClick={() => handleQuickClassSelect(member, cls)}
-                                      className={cx(
-                                        "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-xs text-left transition hover:bg-slate-800/80 cursor-pointer",
-                                        isSelected ? "bg-blue-600/20 text-blue-200 font-semibold" : "text-slate-300"
-                                      )}
-                                    >
-                                      <div className="flex items-center gap-2 truncate">
-                                        <ClassIcon className={cls} size="w-3.5 h-3.5" />
-                                        <span className="truncate">{formatClassLabel(cls)}</span>
-                                      </div>
-                                      {isSelected && <Check className="h-3.5 w-3.5 text-blue-400 shrink-0" />}
-                                    </button>
-                                  );
-                                })}
-                            </div>
-                          )}
                         </div>
                       )}
                     </td>
@@ -2801,6 +2833,71 @@ export function MembersView({
         isProcessing={isProcessingAction}
         error={actionError}
       />
+
+      {typeof document !== "undefined" && quickClassMember && quickClassAnchorRect
+        ? createPortal(
+            <div
+              role="menu"
+              aria-label={`Change class for ${quickClassMember.ign}`}
+              style={{
+                position: "fixed",
+                left: quickClassAnchorRect.left,
+                ...(quickClassAnchorRect.openUpward
+                  ? {
+                      bottom: Math.max(
+                        8,
+                        (typeof window !== "undefined" ? window.innerHeight : 768) -
+                          quickClassAnchorRect.top +
+                          6
+                      ),
+                    }
+                  : {
+                      top: quickClassAnchorRect.bottom + 6,
+                    }),
+              }}
+              className="quick-class-dropdown-container quick-class-dropdown-portal z-[130] w-52 max-h-64 overflow-y-auto rounded-lg border border-slate-700 bg-slate-950 p-1.5 shadow-2xl"
+            >
+              <div className="px-2 py-1 text-[10px] uppercase font-bold text-slate-400 border-b border-slate-800 mb-1 flex items-center justify-between">
+                <span>Change Class</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeQuickClassMenu();
+                  }}
+                  className="text-slate-400 hover:text-white"
+                  aria-label="Close change class menu"
+                >
+                  ✕
+                </button>
+              </div>
+              {(Object.keys(classStyles) as ClassName[])
+                .sort((a, b) => a.localeCompare(b))
+                .map((cls) => {
+                  const isSelected = cls === quickClassMember.mainClass;
+                  return (
+                    <button
+                      key={cls}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleQuickClassSelect(quickClassMember, cls)}
+                      className={cx(
+                        "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-xs text-left transition hover:bg-slate-800/80 cursor-pointer",
+                        isSelected ? "bg-blue-600/20 text-blue-200 font-semibold" : "text-slate-300"
+                      )}
+                    >
+                      <div className="flex items-center gap-2 truncate">
+                        <ClassIcon className={cls} size="w-3.5 h-3.5" />
+                        <span className="truncate">{formatClassLabel(cls)}</span>
+                      </div>
+                      {isSelected && <Check className="h-3.5 w-3.5 text-blue-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+            </div>,
+            document.body
+          )
+        : null}
     </section>
   );
 }

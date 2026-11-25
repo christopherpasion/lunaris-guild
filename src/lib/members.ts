@@ -40,15 +40,17 @@ export function normalizeMemberRow(row: any): Member {
     stats.mdef = mdef;
   }
 
-  const isArchived = Boolean(
-    row.notes && (row.notes.includes("Archived") || row.notes.includes("Left Guild"))
+  const rawStatus = typeof row.status === "string" ? row.status.trim() : "";
+  const isArchivedFallback = Boolean(
+    !rawStatus &&
+    row.notes &&
+    (row.notes.includes("Archived") || row.notes.includes("Left Guild"))
   );
-  const rawStatus = String(row.status || "Active").trim();
   const status: "Active" | "Inactive" | "Retired" =
-    isArchived
-      ? "Inactive"
-      : rawStatus === "Inactive" || rawStatus === "Retired"
+    rawStatus === "Active" || rawStatus === "Inactive" || rawStatus === "Retired"
       ? rawStatus
+      : isArchivedFallback
+      ? "Inactive"
       : "Active";
 
   const rawRank = String(row.rank || "Member").trim();

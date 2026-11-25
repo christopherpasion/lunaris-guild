@@ -1043,7 +1043,8 @@ class LunarisRecruiterReviewView(discord.ui.View):
                         ign=ign,
                         profile_data={"class": class_name, "role": "DPS"},
                         discord_id=str(applicant_member.id),
-                        discord_name=applicant_member.name
+                        discord_name=applicant_member.name,
+                        activate_member=True,
                     )
                     logger.info(f"Dual-wrote approved recruit '{ign}' ({applicant_member.id}) to Supabase.")
                 except Exception as e_sup:
@@ -2231,7 +2232,8 @@ class AntiMisclickConfirmationView(discord.ui.View):
                     ign=self.new_ign,
                     profile_data={"class": self.new_class, "role": "DPS", "main_team_assignment": "Bench"},
                     discord_id=str(self.applicant_member.id),
-                    discord_name=self.applicant_member.name
+                    discord_name=self.applicant_member.name,
+                    activate_member=True,
                 )
                 logger.info(f"Enrolled new recruit {self.new_ign} into Supabase as Active on Bench.")
 
