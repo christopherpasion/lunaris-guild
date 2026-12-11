@@ -17,12 +17,12 @@ import type { AuthUser } from "@/src/lib/auth";
 import {
   CANONICAL_AUCTION_CATALOG,
   CANONICAL_RELIC_BASES,
-  CANONICAL_RELIC_TIERS
+  getRelicTiersForBase
 } from "@/src/data/auction-catalog";
 import { cx } from "@/src/features/shared/class-styles";
 import { ThemeToggle } from "@/src/features/shared/ThemeToggle";
 
-type AuctionCategory = "Card" | "Gear" | "Relic";
+type AuctionCategory = "Card" | "Gear" | "Relic" | "Chest";
 
 interface QueueBidder {
   ign: string;
@@ -63,6 +63,7 @@ interface AuctionQueueResponse {
     cards: number;
     gears: number;
     relics: number;
+    chests: number;
   };
   items: QueueItem[];
   recentAwards: AwardEntry[];
@@ -70,6 +71,7 @@ interface AuctionQueueResponse {
     Card: string[];
     Relic: string[];
     Gear: string[];
+    Chest: string[];
   };
   syncedAt: string;
 }
@@ -93,7 +95,8 @@ const MAX_PENDING_UNITS = 20;
 const CATEGORY_BADGE_STYLES: Record<string, string> = {
   Card: "border-purple-500/40 bg-purple-950/40 text-purple-200",
   Gear: "border-blue-500/40 bg-blue-950/40 text-blue-200",
-  Relic: "border-amber-500/40 bg-amber-950/40 text-amber-200"
+  Relic: "border-amber-500/40 bg-amber-950/40 text-amber-200",
+  Chest: "border-emerald-500/40 bg-emerald-950/40 text-emerald-200"
 };
 
 function formatAwardTimestamp(raw?: string): string {
@@ -148,6 +151,9 @@ export function StandaloneAuctionView({
     }
     return names;
   }, [callerIgn, currentUser?.username]);
+
+  // Ymir bases only allow PHY/Magic; all other relics use the standard tier set.
+  const relicTierOptions = useMemo(() => getRelicTiersForBase(relicBase), [relicBase]);
 
   const fetchAuctionData = useCallback(
     async (silent = false) => {
@@ -270,8 +276,11 @@ export function StandaloneAuctionView({
     if (cat === "Relic") {
       if (presetItem && presetItem.includes(":")) {
         const [rawBase, rawTier] = presetItem.split(":").map((s) => s.trim());
-        setRelicBase(rawBase || CANONICAL_RELIC_BASES[0] || "Luminous Aegis");
-        setRelicTier(rawTier || "Divine");
+        const base = rawBase || CANONICAL_RELIC_BASES[0] || "Luminous Aegis";
+        const tiers = getRelicTiersForBase(base);
+        const tier = tiers.includes(rawTier) ? rawTier : tiers[0] || "Divine";
+        setRelicBase(base);
+        setRelicTier(tier);
       } else {
         setRelicBase(CANONICAL_RELIC_BASES[0] || "Luminous Aegis");
         setRelicTier("Divine");
@@ -620,7 +629,7 @@ export function StandaloneAuctionView({
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   {/* Category Filter Pills */}
                   <div className="flex items-center gap-1 flex-wrap">
-                    {(["All", "Card", "Gear", "Relic"] as const).map((cat) => {
+                    {(["All", "Card", "Gear", "Relic", "Chest"] as const).map((cat) => {
                       const count =
                         cat === "All"
                           ? queueData?.totalUnits ?? 0
@@ -628,7 +637,9 @@ export function StandaloneAuctionView({
                             ? queueData?.categoryBreakdown?.cards ?? 0
                             : cat === "Gear"
                               ? queueData?.categoryBreakdown?.gears ?? 0
-                              : queueData?.categoryBreakdown?.relics ?? 0;
+                              : cat === "Relic"
+                                ? queueData?.categoryBreakdown?.relics ?? 0
+                                : queueData?.categoryBreakdown?.chests ?? 0;
                       const label = cat === "All" ? "All" : `${cat}s`;
                       return (
                         <button
@@ -832,8 +843,8 @@ export function StandaloneAuctionView({
                   </Link>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                  {(["Card", "Relic", "Gear"] as const).map((cat) => {
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
+                  {(["Card", "Relic", "Gear", "Chest"] as const).map((cat) => {
                     const list = queueData.priorities?.[cat] || [];
                     return (
                       <div
@@ -996,9 +1007,9 @@ export function StandaloneAuctionView({
                 <div
                   role="group"
                   aria-labelledby="standalone-auction-category-label"
-                  className="grid grid-cols-3 gap-2"
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2"
                 >
-                  {(["Card", "Gear", "Relic"] as const).map((cat) => (
+                  {(["Card", "Gear", "Relic", "Chest"] as const).map((cat) => (
                     <button
                       key={cat}
                       type="button"
@@ -1061,8 +1072,11 @@ export function StandaloneAuctionView({
                                 role="option"
                                 aria-selected={isSelected}
                                 onClick={() => {
+                                  const tiers = getRelicTiersForBase(base);
+                                  const nextTier = tiers.includes(relicTier) ? relicTier : tiers[0] || "Divine";
                                   setRelicBase(base);
-                                  setRequestItemName(`${base}: ${relicTier}`);
+                                  setRelicTier(nextTier);
+                                  setRequestItemName(`${base}: ${nextTier}`);
                                   setIsRelicBaseDropdownOpen(false);
                                 }}
                                 className={cx(
@@ -1097,7 +1111,7 @@ export function StandaloneAuctionView({
                       aria-labelledby="standalone-relic-tier-label"
                       className="grid grid-cols-3 sm:grid-cols-5 gap-1.5"
                     >
-                      {CANONICAL_RELIC_TIERS.map((tier) => {
+                      {relicTierOptions.map((tier) => {
                         const isSelected = relicTier === tier;
                         return (
                           <button

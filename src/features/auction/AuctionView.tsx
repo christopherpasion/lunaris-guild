@@ -31,7 +31,7 @@ export interface LiveAuctionBidder {
 
 export interface LiveAuctionItem {
   itemName: string;
-  category: "Card" | "Gear" | "Relic";
+  category: "Card" | "Gear" | "Relic" | "Chest";
   totalUnits: number;
   totalBidders: number;
   bidders: LiveAuctionBidder[];
@@ -57,6 +57,7 @@ export interface LiveAuctionPayload {
     cards: number;
     gears: number;
     relics: number;
+    chests: number;
   };
   items: LiveAuctionItem[];
   recentAwards: LiveAwardedItem[];
@@ -64,12 +65,13 @@ export interface LiveAuctionPayload {
     Card: string[];
     Relic: string[];
     Gear: string[];
+    Chest: string[];
   };
   syncedAt: string;
 }
 
 export interface PriorityCategoryColumnProps {
-  category: "Card" | "Relic" | "Gear";
+  category: "Card" | "Relic" | "Gear" | "Chest";
   title: string;
   accentClass: string;
   headerBadge: string;
@@ -364,17 +366,18 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
   
   // Tier 1 & Tier 2 Navigation States
   const [viewMode, setViewMode] = useState<"items" | "priority" | "awards">("items");
-  const [itemCategoryFilter, setItemCategoryFilter] = useState<"All" | "Card" | "Gear" | "Relic">("All");
-  const [priorityColumnFilter, setPriorityColumnFilter] = useState<"all" | "Card" | "Relic" | "Gear">("all");
-  const [awardCategoryFilter, setAwardCategoryFilter] = useState<"All" | "Card" | "Gear" | "Relic">("All");
+  const [itemCategoryFilter, setItemCategoryFilter] = useState<"All" | "Card" | "Gear" | "Relic" | "Chest">("All");
+  const [priorityColumnFilter, setPriorityColumnFilter] = useState<"all" | "Card" | "Relic" | "Gear" | "Chest">("all");
+  const [awardCategoryFilter, setAwardCategoryFilter] = useState<"All" | "Card" | "Gear" | "Relic" | "Chest">("All");
   const lastFetchedAtRef = useRef<number>(Date.now());
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
 
   // Priority List State
-  const [priorities, setPriorities] = useState<{ Card: string[]; Relic: string[]; Gear: string[] }>({
+  const [priorities, setPriorities] = useState<{ Card: string[]; Relic: string[]; Gear: string[]; Chest: string[] }>({
     Card: [],
     Relic: [],
-    Gear: []
+    Gear: [],
+    Chest: []
   });
   const [isSavingPriority, setIsSavingPriority] = useState(false);
   const [priorityError, setPriorityError] = useState<string | null>(null);
@@ -382,7 +385,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
   // Award Loot Pipeline States
   const [awardTarget, setAwardTarget] = useState<{
     itemName: string;
-    category: "Card" | "Gear" | "Relic";
+    category: "Card" | "Gear" | "Relic" | "Chest";
     bidder: LiveAuctionBidder;
     rank: number;
   } | null>(null);
@@ -414,7 +417,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
 
   // Undo safety net for drag-and-drop category priority reordering (Pattern B)
   const [priorityUndoToast, setPriorityUndoToast] = useState<{
-    category: "Card" | "Relic" | "Gear";
+    category: "Card" | "Relic" | "Gear" | "Chest";
     previousOrder: string[];
     movedIgn: string;
     newRank: number;
@@ -482,7 +485,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
     }
   };
 
-  const handleUpdateCategoryPriority = async (category: "Card" | "Relic" | "Gear", newOrder: string[]) => {
+  const handleUpdateCategoryPriority = async (category: "Card" | "Relic" | "Gear" | "Chest", newOrder: string[]) => {
     setIsSavingPriority(true);
     setPriorityError(null);
     const updated = {
@@ -519,7 +522,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
   };
 
   const handleReorderWithUndo = async (
-    category: "Card" | "Relic" | "Gear",
+    category: "Card" | "Relic" | "Gear" | "Chest",
     newOrder: string[],
     previousOrder: string[],
     movedIgn: string,
@@ -736,6 +739,12 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
           accent: "text-purple-300",
           border: "border-purple-500/30"
         };
+      case "chest":
+        return {
+          badge: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+          accent: "text-emerald-300",
+          border: "border-emerald-500/30"
+        };
       default:
         return {
           badge: "border-slate-700 bg-slate-800 text-slate-300",
@@ -770,7 +779,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
           value={
             isLoading
               ? "..."
-              : `${priorities.Card.length + priorities.Relic.length + priorities.Gear.length} Members`
+              : `${priorities.Card.length + priorities.Relic.length + priorities.Gear.length + priorities.Chest.length} Members`
           }
         />
       </div>
@@ -825,7 +834,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                 : "bg-slate-800/80 text-slate-400"
             )}
           >
-            {priorities.Card.length + priorities.Relic.length + priorities.Gear.length}
+            {priorities.Card.length + priorities.Relic.length + priorities.Gear.length + priorities.Chest.length}
           </span>
         </button>
 
@@ -910,6 +919,18 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
             >
               Relics ({data?.items ? data.items.filter((i) => i.category.toLowerCase() === "relic").length : 0})
             </button>
+            <button
+              type="button"
+              onClick={() => setItemCategoryFilter("Chest")}
+              className={cx(
+                "rounded px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-all shrink-0 whitespace-nowrap cursor-pointer",
+                itemCategoryFilter === "Chest"
+                  ? "border border-amber-400/80 bg-amber-500/15 text-amber-200 shadow-sm"
+                  : "border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+              )}
+            >
+              Chests ({data?.items ? data.items.filter((i) => i.category.toLowerCase() === "chest").length : 0})
+            </button>
           </div>
         )}
 
@@ -963,6 +984,18 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
             >
               Gear ({priorities.Gear.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setPriorityColumnFilter("Chest")}
+              className={cx(
+                "rounded px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-all shrink-0 whitespace-nowrap cursor-pointer",
+                priorityColumnFilter === "Chest"
+                  ? "border border-amber-400/80 bg-amber-500/15 text-amber-200 shadow-sm"
+                  : "border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+              )}
+            >
+              Chests ({priorities.Chest.length})
+            </button>
           </div>
         )}
 
@@ -1015,6 +1048,18 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
               )}
             >
               Relics ({data?.recentAwards ? data.recentAwards.filter((a) => a.category.toLowerCase() === "relic").length : 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAwardCategoryFilter("Chest")}
+              className={cx(
+                "rounded px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-all shrink-0 whitespace-nowrap cursor-pointer",
+                awardCategoryFilter === "Chest"
+                  ? "border border-amber-400/80 bg-amber-500/15 text-amber-200 shadow-sm"
+                  : "border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+              )}
+            >
+              Chests ({data?.recentAwards ? data.recentAwards.filter((a) => a.category.toLowerCase() === "chest").length : 0})
             </button>
           </div>
         )}
@@ -1184,7 +1229,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
             </div>
           ) : null}
 
-          <div className="grid gap-5 lg:grid-cols-3">
+          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
             {(priorityColumnFilter === "all" || priorityColumnFilter === "Card") && (
               <PriorityCategoryColumn
                 category="Card"
@@ -1228,6 +1273,22 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                 onUpdate={(newOrder) => handleUpdateCategoryPriority("Gear", newOrder)}
                 onReorder={(newOrder, prevOrder, movedIgn, newRank) =>
                   handleReorderWithUndo("Gear", newOrder, prevOrder, movedIgn, newRank)
+                }
+                isSaving={isSavingPriority}
+                searchQuery={searchQuery}
+              />
+            )}
+            {(priorityColumnFilter === "all" || priorityColumnFilter === "Chest") && (
+              <PriorityCategoryColumn
+                category="Chest"
+                title="Chests Priority"
+                accentClass="border-t-2 border-emerald-500/70"
+                headerBadge="border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                priorities={priorities.Chest}
+                guildMembers={guildMembers}
+                onUpdate={(newOrder) => handleUpdateCategoryPriority("Chest", newOrder)}
+                onReorder={(newOrder, prevOrder, movedIgn, newRank) =>
+                  handleReorderWithUndo("Chest", newOrder, prevOrder, movedIgn, newRank)
                 }
                 isSaving={isSavingPriority}
                 searchQuery={searchQuery}

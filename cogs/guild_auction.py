@@ -166,7 +166,7 @@ def build_my_bids_embed(
         f"📦 **Active Bids**: `{len(bids)} item(s) ({total_units} total units)`\n"
     ]
 
-    cat_icons = {"Card": "🎴", "Gear": "⚔️", "Relic": "🏺"}
+    cat_icons = {"Card": "🎴", "Gear": "⚔️", "Relic": "🏺", "Chest": "📦"}
 
     for idx, b in enumerate(bids, start=1):
         item_name = b["display_item"]
@@ -215,6 +215,8 @@ def _prepare_panel_tab_data(
         return build_category_embed("Gear", "⚔️", 0xE67E22), []
     if tab == "Relic":
         return build_category_embed("Relic", "🏺", 0x1ABC9C), []
+    if tab == "Chest":
+        return build_category_embed("Chest", "📦", 0xE91E63), []
     if tab == "My Bids":
         resolved_ign = resolve_interaction_ign(interaction)
         embed, bids = build_my_bids_embed(interaction.user.id, interaction.user.display_name, ign=resolved_ign)
@@ -353,6 +355,7 @@ class AuctionEphemeralPanelView(ResilientView):
         s_card = discord.ButtonStyle.primary if active_tab == "Card" else discord.ButtonStyle.secondary
         s_gear = discord.ButtonStyle.primary if active_tab == "Gear" else discord.ButtonStyle.secondary
         s_relic = discord.ButtonStyle.primary if active_tab == "Relic" else discord.ButtonStyle.secondary
+        s_chest = discord.ButtonStyle.primary if active_tab == "Chest" else discord.ButtonStyle.secondary
         s_my = discord.ButtonStyle.success if active_tab == "My Bids" else discord.ButtonStyle.secondary
 
         btn_card = discord.ui.Button(label="Cards Queue", emoji="🎴", style=s_card, row=0, custom_id="panel_tab_card")
@@ -372,6 +375,12 @@ class AuctionEphemeralPanelView(ResilientView):
             await self.switch_tab(i, "Relic")
         btn_relic.callback = relic_cb
         self.add_item(btn_relic)
+
+        btn_chest = discord.ui.Button(label="Chests Queue", emoji="📦", style=s_chest, row=0, custom_id="panel_tab_chest")
+        async def chest_cb(i: discord.Interaction):
+            await self.switch_tab(i, "Chest")
+        btn_chest.callback = chest_cb
+        self.add_item(btn_chest)
 
         btn_my = discord.ui.Button(label="My Bids", emoji="📋", style=s_my, row=0, custom_id="panel_tab_my_bids")
         async def my_cb(i: discord.Interaction):
@@ -506,6 +515,7 @@ class LiveAuctionControlView(ResilientView):
             ("Card", "Cards", "🎴"),
             ("Gear", "Gears", "⚔️"),
             ("Relic", "Relics", "🏺"),
+            ("Chest", "Chests", "📦"),
             ("All", "All", "🌐"),
         ]
         for cat_key, cat_label, cat_emoji in categories:
@@ -1361,7 +1371,7 @@ class GuildAuction(commands.Cog):
         embed = discord.Embed(
             title="LUNARIS GUILD AUCTION REQUESTS",
             description=(
-                f"Use the **Guild Auction Website** to view live **Cards**, **Gear**, and **Relics** queues, submit bids, and manage or cancel your active requests:\n"
+                f"Use the **Guild Auction Website** to view live **Cards**, **Gear**, **Relics**, and **Chests** queues, submit bids, and manage or cancel your active requests:\n"
                 f"**{auction_url}**\n\n"
                 "### Discord Fallback Template\n"
                 "Prefer posting here? Follow the strict 3-line template below (**do not write your IGN** — it is mapped automatically from your Discord account):\n"
@@ -1374,11 +1384,18 @@ class GuildAuction(commands.Cog):
                 "Qty: 1\n\n"
                 "Category: Relic\n"
                 "Item: Luminous Aegis: Divine\n"
+                "Qty: 1\n\n"
+                "Category: Relic\n"
+                "Item: Ymir's Crown: Magic\n"
+                "Qty: 1\n\n"
+                "Category: Chest\n"
+                "Item: Ymir's Radiant Orange Chest\n"
                 "Qty: 1\n"
                 "```\n"
                 "### Rules & Guidelines\n"
-                "• **Allowed Categories**: `Gear`, `Card`, `Relic` *(All other items are Free-For-All and will not be recorded)*\n"
+                "• **Allowed Categories**: `Gear`, `Card`, `Relic`, `Chest` *(All other items are Free-For-All and will not be recorded)*\n"
                 "• **Relics Require Tier**: Must specify tier (e.g. `Luminous Aegis: Divine`, `Blade of Ruin: Divine`, `Eternal Strings: Sage`)\n"
+                "• **Ymir Relics**: `Ymir's Crown`, `Ymir's Wings`, `Ymir's Emblem`, and `Ymir's Pendant` accept only the `PHY` or `Magic` tier (e.g. `Ymir's Pendant: PHY`)\n"
                 "• **Quantity**: Whole number between `1` and `10` per Discord block (`1`–`5` per website submission).\n"
                 "• **Changes & Cancellations**: Editing Discord bid messages is disabled to preserve queue order. Cancel individual items on the website or delete your Discord post to resubmit.\n"
                 "• **Limit**: Up to 20 pending units per member."
@@ -2207,8 +2224,8 @@ class GuildAuction(commands.Cog):
             except Exception as e:
                 logger.debug(f"Could not check DB tab for ghost bids: {e}")
 
-        # Ingest Category-Scoped Stealth Priority Lists from Columns P (Cards), Q (Relics), R (Gear)
-        sheet_prio: Dict[str, List[str]] = {"Card": [], "Relic": [], "Gear": []}
+        # Ingest Category-Scoped Stealth Priority Lists from Columns P (Cards), Q (Relics), R (Gear), S (Chests)
+        sheet_prio: Dict[str, List[str]] = {"Card": [], "Relic": [], "Gear": [], "Chest": []}
         for row in all_values[1:]:  # skip header row 1
             # Column P (index 15) -> Cards
             if len(row) > 15 and row[15].strip():
@@ -2228,13 +2245,19 @@ class GuildAuction(commands.Cog):
                 if val.lower() not in ("gear", "gears", "priority", "ign", "name") and val not in sheet_prio["Gear"]:
                     sheet_prio["Gear"].append(val)
 
+            # Column S (index 18) -> Chests
+            if len(row) > 18 and row[18].strip():
+                val = row[18].strip()
+                if val.lower() not in ("chests", "chest", "priority", "ign", "name") and val not in sheet_prio["Chest"]:
+                    sheet_prio["Chest"].append(val)
+
         current_category_priorities = database.get_auction_category_priorities()
         if sheet_prio != current_category_priorities:
             database.set_auction_category_priorities(sheet_prio)
             changes_detected = True
             logger.info(
                 f"Stealth category priorities updated from Google Sheet: "
-                f"Cards={sheet_prio['Card']}, Relics={sheet_prio['Relic']}, Gear={sheet_prio['Gear']}"
+                f"Cards={sheet_prio['Card']}, Relics={sheet_prio['Relic']}, Gear={sheet_prio['Gear']}, Chest={sheet_prio['Chest']}"
             )
 
         # Merge caller's unsynced snapshot with any rows newly dirtied during reverse-sync / rotation / ghost flush

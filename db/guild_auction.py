@@ -488,20 +488,22 @@ def normalize_auction_category(category: Optional[str]) -> str:
         return "Relic"
     if cat_lower in ("gear", "gears"):
         return "Gear"
+    if cat_lower in ("chest", "chests"):
+        return "Chest"
     return category.strip()
 
 
 def get_auction_category_priorities() -> Dict[str, List[str]]:
-    """Retrieves the dictionary of prioritized IGNs partitioned by category ('Card', 'Relic', 'Gear')."""
+    """Retrieves the dictionary of prioritized IGNs partitioned by category ('Card', 'Relic', 'Gear', 'Chest')."""
     row = execute_query(
         "SELECT value FROM guild_settings WHERE key = 'auction_priority_categories'",
         fetch_one=True
     )
-    default_res = {"Card": [], "Relic": [], "Gear": []}
+    default_res = {"Card": [], "Relic": [], "Gear": [], "Chest": []}
     if not row:
         legacy_list = get_auction_priority_list()
         if legacy_list:
-            return {"Card": list(legacy_list), "Relic": list(legacy_list), "Gear": list(legacy_list)}
+            return {"Card": list(legacy_list), "Relic": list(legacy_list), "Gear": list(legacy_list), "Chest": list(legacy_list)}
         return default_res
 
     val = row.get("value") if isinstance(row, dict) else row[0]
@@ -512,6 +514,7 @@ def get_auction_category_priorities() -> Dict[str, List[str]]:
                 "Card": [str(x).strip() for x in data.get("Card", []) if str(x).strip()],
                 "Relic": [str(x).strip() for x in data.get("Relic", []) if str(x).strip()],
                 "Gear": [str(x).strip() for x in data.get("Gear", []) if str(x).strip()],
+                "Chest": [str(x).strip() for x in data.get("Chest", []) if str(x).strip()],
             }
         return default_res
     except Exception:
@@ -524,6 +527,7 @@ def set_auction_category_priorities(priorities: Dict[str, List[str]]):
         "Card": [str(x).strip() for x in priorities.get("Card", []) if str(x).strip()],
         "Relic": [str(x).strip() for x in priorities.get("Relic", []) if str(x).strip()],
         "Gear": [str(x).strip() for x in priorities.get("Gear", []) if str(x).strip()],
+        "Chest": [str(x).strip() for x in priorities.get("Chest", []) if str(x).strip()],
     }
     val = json.dumps(clean)
     execute_query(
@@ -568,7 +572,7 @@ def set_auction_priority_list(priority_list: List[str]):
         (val,),
         commit=True
     )
-    set_auction_category_priorities({"Card": list(clean), "Relic": list(clean), "Gear": list(clean)})
+    set_auction_category_priorities({"Card": list(clean), "Relic": list(clean), "Gear": list(clean), "Chest": list(clean)})
 
 
 def _get_priority_map() -> Dict[str, int]:

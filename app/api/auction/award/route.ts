@@ -301,14 +301,16 @@ export async function POST(request: Request) {
 
         if (nextRows.length > 1) {
           const rawCat = String(awardedPayload.category || nextRows[0].category || "").trim().toLowerCase();
-          const normCat: "Card" | "Relic" | "Gear" | null =
+          const normCat: "Card" | "Relic" | "Gear" | "Chest" | null =
             rawCat === "card" || rawCat === "cards"
               ? "Card"
               : rawCat === "relic" || rawCat === "relics"
                 ? "Relic"
                 : rawCat === "gear" || rawCat === "gears"
                   ? "Gear"
-                  : null;
+                  : rawCat === "chest" || rawCat === "chests"
+                    ? "Chest"
+                    : null;
 
           if (normCat) {
             try {

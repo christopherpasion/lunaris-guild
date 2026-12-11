@@ -689,6 +689,80 @@ def test_did_you_mean_suggestion_in_rejection():
     assert (len(res.items) > 0 and res.items[0].canonical_item == "Mirage: Phreeoni Card") or "Did you mean 'Mirage: Phreeoni Card'?" in (res.error_message or "")
 
 
+def test_chest_category_flat_and_aliases():
+    from services.auction_parser import canonicalize_item_name, normalize_item_category
+
+    # Chest is a first-class category (singular + plural)
+    assert ALLOWED_CATEGORIES.get("chest") == "Chest"
+    assert ALLOWED_CATEGORIES.get("chests") == "Chest"
+    assert normalize_item_category("chests", "irrelevant") == "Chest"
+    assert normalize_item_category(None, "Ymir's Radiant Orange Chest") == "Chest"
+
+    res = parse_auction_post("Category: Chest\nItem: Ymir's Radiant Orange Chest\nQty: 1")
+    assert res.is_valid
+    assert res.items[0] == AuctionItemRequest(
+        category="Chest",
+        item="Ymir's Radiant Orange Chest",
+        qty=1,
+        canonical_item="Ymir's Radiant Orange Chest",
+    )
+
+    # Tierless aliases collapse to the single canonical Chest name.
+    assert canonicalize_item_name("radiant orange chest", "Chest") == "Ymir's Radiant Orange Chest"
+    assert canonicalize_item_name("Ymir's Orange Chest", "Chest") == "Ymir's Radiant Orange Chest"
+    assert canonicalize_item_name("Ymir’s Radiant Chest", "Chest") == "Ymir's Radiant Orange Chest"
+
+
+def test_chest_tier_is_stripped_and_category_autodetected():
+    # A trailing tier (legacy bulk-post style) is stripped; category is auto-detected from the name.
+    for text in (
+        "Category: Chest\nItem: Ymir's Radiant Orange Chest: Omniverse\nQty: 4",
+        "Category: Relic\nItem: Ymir's Radiant Orange Chest: Omniverse\nQty: 4",
+        "Category: Relic\nItem: Ymir’s Radiant Orange Chest:Omniverse\nQty: 4",
+        "Item: Ymir's Radiant Orange Chest\nQty: 1",
+    ):
+        res = parse_auction_post(text)
+        assert res.is_valid, text
+        assert res.items[0].category == "Chest"
+        assert res.items[0].canonical_item == "Ymir's Radiant Orange Chest"
+
+
+def test_ymir_relic_phy_and_magic_tiers():
+    from services.auction_parser import canonicalize_item_name
+
+    # All four Ymir bases accept exactly PHY and Magic (case-insensitive).
+    for base in ("Ymir's Crown", "Ymir's Wings", "Ymir's Emblem", "Ymir's Pendant"):
+        for tier in ("PHY", "Magic"):
+            assert canonicalize_item_name(f"{base}: {tier}", "Relic") == f"{base}: {tier}"
+        res = parse_auction_post(f"Category: Relic\nItem: {base}: phy\nQty: 1")
+        assert res.is_valid
+        assert res.items[0].canonical_item == f"{base}: PHY"
+
+    # Singular "Wing" normalizes to the canonical plural base name.
+    assert canonicalize_item_name("Ymir's Wing: Magic", "Relic") == "Ymir's Wings: Magic"
+    assert canonicalize_item_name("Ymir Wing - PHY", "Relic") == "Ymir's Wings: PHY"
+
+
+def test_ymir_tier_and_base_restrictions():
+    # Standard tiers are rejected for Ymir bases.
+    res_sage = parse_auction_post("Category: Relic\nItem: Ymir's Crown: Sage\nQty: 1")
+    assert not res_sage.is_valid
+    assert "must use a PHY or Magic tier" in res_sage.error_message
+
+    res_omni = parse_auction_post("Category: Relic\nItem: Ymir's Emblem: Omniverse\nQty: 1")
+    assert not res_omni.is_valid
+    assert "must use a PHY or Magic tier" in res_omni.error_message
+
+    # PHY / Magic are reserved exclusively for Ymir bases.
+    res_non = parse_auction_post("Category: Relic\nItem: Luminous Aegis: PHY\nQty: 1")
+    assert not res_non.is_valid
+    assert "reserved for Ymir relics" in res_non.error_message
+
+    res_non2 = parse_auction_post("Category: Relic\nItem: Blade of Ruin: Magic\nQty: 1")
+    assert not res_non2.is_valid
+    assert "reserved for Ymir relics" in res_non2.error_message
+
+
 if __name__ == "__main__":
     import tests.conftest  # Neutralize live DB in standalone mode (B22-F01)
     tests = [obj for name, obj in list(globals().items()) if name.startswith("test_") and callable(obj)]

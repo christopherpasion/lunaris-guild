@@ -17,7 +17,7 @@ export interface AuctionQueueBidder {
 
 export interface AuctionQueueItem {
   itemName: string;
-  category: "Card" | "Gear" | "Relic";
+  category: "Card" | "Gear" | "Relic" | "Chest";
   totalUnits: number;
   totalBidders: number;
   bidders: AuctionQueueBidder[];
@@ -314,7 +314,7 @@ export async function GET(request: Request) {
     }
 
     // Parse category priorities
-    let priorities: { Card: string[]; Relic: string[]; Gear: string[] } = { Card: [], Relic: [], Gear: [] };
+    let priorities: { Card: string[]; Relic: string[]; Gear: string[]; Chest: string[] } = { Card: [], Relic: [], Gear: [], Chest: [] };
     if (settingRow?.value) {
       try {
         const parsed = typeof settingRow.value === "string" ? JSON.parse(settingRow.value) : settingRow.value;
@@ -322,7 +322,8 @@ export async function GET(request: Request) {
           priorities = {
             Card: Array.isArray(parsed.Card) ? parsed.Card : [],
             Relic: Array.isArray(parsed.Relic) ? parsed.Relic : [],
-            Gear: Array.isArray(parsed.Gear) ? parsed.Gear : []
+            Gear: Array.isArray(parsed.Gear) ? parsed.Gear : [],
+            Chest: Array.isArray(parsed.Chest) ? parsed.Chest : []
           };
         }
       } catch (e) {
@@ -351,12 +352,14 @@ export async function GET(request: Request) {
     const cardPrioMap = buildPriorityMap(priorities.Card);
     const relicPrioMap = buildPriorityMap(priorities.Relic);
     const gearPrioMap = buildPriorityMap(priorities.Gear);
+    const chestPrioMap = buildPriorityMap(priorities.Chest);
 
     const getPrioMapForCategory = (cat: string) => {
       const c = cat.toLowerCase();
       if (c === "card") return cardPrioMap;
       if (c === "relic") return relicPrioMap;
       if (c === "gear") return gearPrioMap;
+      if (c === "chest") return chestPrioMap;
       return null;
     };
 
@@ -366,7 +369,7 @@ export async function GET(request: Request) {
     // Prevents collisions between items sharing the same name across Card, Relic, and Gear
     const groupedMap = new Map<string, {
       itemName: string;
-      category: "Card" | "Gear" | "Relic";
+      category: "Card" | "Gear" | "Relic" | "Chest";
       biddersMap: Map<string, { qty: number; requestId: string; firstRequested: string; memberId?: string | null }>;
       totalUnits: number;
     }>();
@@ -374,9 +377,11 @@ export async function GET(request: Request) {
     for (const r of rows) {
       const itemKey = (r.canonical_item || "Unknown Item").trim();
       const rawCat = (r.category || "Gear").trim();
-      const cat: "Card" | "Gear" | "Relic" =
-        rawCat.toLowerCase() === "card" || rawCat.toLowerCase() === "cards" ? "Card" :
-        rawCat.toLowerCase() === "relic" || rawCat.toLowerCase() === "relics" ? "Relic" :
+      const rawCatLower = rawCat.toLowerCase();
+      const cat: "Card" | "Gear" | "Relic" | "Chest" =
+        rawCatLower === "card" || rawCatLower === "cards" ? "Card" :
+        rawCatLower === "relic" || rawCatLower === "relics" ? "Relic" :
+        rawCatLower === "chest" || rawCatLower === "chests" ? "Chest" :
         "Gear";
       const groupKey = `${cat.toLowerCase()}:::${itemKey.toLowerCase()}`;
       const rawIgn = (r.ign || "Anonymous").trim();
@@ -466,6 +471,7 @@ export async function GET(request: Request) {
     const cardUnits = items.filter((i) => i.category.toLowerCase() === "card").reduce((sum, i) => sum + i.totalUnits, 0);
     const gearUnits = items.filter((i) => i.category.toLowerCase() === "gear").reduce((sum, i) => sum + i.totalUnits, 0);
     const relicUnits = items.filter((i) => i.category.toLowerCase() === "relic").reduce((sum, i) => sum + i.totalUnits, 0);
+    const chestUnits = items.filter((i) => i.category.toLowerCase() === "chest").reduce((sum, i) => sum + i.totalUnits, 0);
 
     const recentAwards = (awardedData || []).map((row) => ({
       requestId: isOfficer || (sessionUser.ign && row.ign?.toLowerCase() === sessionUser.ign.toLowerCase()) ? row.request_id : undefined,
@@ -487,7 +493,8 @@ export async function GET(request: Request) {
       categoryBreakdown: {
         cards: cardUnits,
         gears: gearUnits,
-        relics: relicUnits
+        relics: relicUnits,
+        chests: chestUnits
       },
       items,
       recentAwards,

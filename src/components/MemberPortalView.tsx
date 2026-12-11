@@ -557,7 +557,7 @@ export function MemberPortalView({
 
   // Auction Request Modal State
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
-  const [requestCategory, setRequestCategory] = useState<"Card" | "Gear" | "Relic">("Card");
+  const [requestCategory, setRequestCategory] = useState<"Card" | "Gear" | "Relic" | "Chest">("Card");
   const [requestItemName, setRequestItemName] = useState("");
   const [requestQty, setRequestQty] = useState(1);
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
@@ -3918,8 +3918,8 @@ export function MemberPortalView({
             <span className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
               Item Category
             </span>
-            <div className="grid grid-cols-3 gap-2">
-              {(["Card", "Gear", "Relic"] as const).map((cat) => (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(["Card", "Gear", "Relic", "Chest"] as const).map((cat) => (
                 <button
                   key={cat}
                   type="button"

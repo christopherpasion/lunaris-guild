@@ -42,7 +42,11 @@ export const CANONICAL_RELIC_BASES: readonly string[] = [
   "Harmony Crystal",
   "Intimidating Horn",
   "Judex Scepter",
-  "Luminous Aegis"
+  "Luminous Aegis",
+  "Ymir's Crown",
+  "Ymir's Wings",
+  "Ymir's Emblem",
+  "Ymir's Pendant"
 ] as const;
 
 export const CANONICAL_RELIC_TIERS: readonly string[] = [
@@ -53,6 +57,21 @@ export const CANONICAL_RELIC_TIERS: readonly string[] = [
   "Celestial",
   "Omniverse"
 ] as const;
+
+// Ymir relic bases are a closed set that can ONLY pair with the PHY / Magic tiers.
+export const YMIR_RELIC_TIERS: readonly string[] = ["PHY", "Magic"] as const;
+
+const YMIR_RELIC_BASE_SET: ReadonlySet<string> = new Set([
+  "Ymir's Crown",
+  "Ymir's Wings",
+  "Ymir's Emblem",
+  "Ymir's Pendant"
+]);
+
+/** Returns the valid tiers for a given relic base (Ymir bases -> PHY/Magic; others -> standard tiers). */
+export function getRelicTiersForBase(base: string): readonly string[] {
+  return YMIR_RELIC_BASE_SET.has(base) ? YMIR_RELIC_TIERS : CANONICAL_RELIC_TIERS;
+}
 
 // Most common pre-composed guild relics for 1-click selection
 export const CANONICAL_RELICS: readonly string[] = [
@@ -75,11 +94,24 @@ export const CANONICAL_RELICS: readonly string[] = [
   "Judex Scepter: Destiny",
   "Luminous Aegis: Divine",
   "Luminous Aegis: Omniverse",
-  "Luminous Aegis: Sage"
+  "Luminous Aegis: Sage",
+  "Ymir's Crown: PHY",
+  "Ymir's Crown: Magic",
+  "Ymir's Wings: PHY",
+  "Ymir's Wings: Magic",
+  "Ymir's Emblem: PHY",
+  "Ymir's Emblem: Magic",
+  "Ymir's Pendant: PHY",
+  "Ymir's Pendant: Magic"
 ] as const;
 
-export const CANONICAL_AUCTION_CATALOG: Record<"Card" | "Gear" | "Relic", readonly string[]> = {
+export const CANONICAL_CHESTS: readonly string[] = [
+  "Ymir's Radiant Orange Chest"
+] as const;
+
+export const CANONICAL_AUCTION_CATALOG: Record<"Card" | "Gear" | "Relic" | "Chest", readonly string[]> = {
   Card: CANONICAL_CARDS,
   Gear: CANONICAL_GEARS,
-  Relic: CANONICAL_RELICS
+  Relic: CANONICAL_RELICS,
+  Chest: CANONICAL_CHESTS
 };

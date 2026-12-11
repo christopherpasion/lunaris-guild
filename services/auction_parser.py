@@ -10,6 +10,8 @@ ALLOWED_CATEGORIES = {
     "cards": "Card",
     "relic": "Relic",
     "relics": "Relic",
+    "chest": "Chest",
+    "chests": "Chest",
 }
 
 IGNORED_KEYS = {
@@ -69,6 +71,8 @@ SINGLE_WORD_RELIC_TIERS = [
     "mythic",
     "legendary",
     "ancient",
+    "phy",
+    "magic",
 ]
 
 # Tiers sorted by descending character length to ensure multi-word terms match first
@@ -81,6 +85,63 @@ ALL_RELIC_TIERS = sorted(
 RE_RELIC_TIER_PATTERN = re.compile(
     r"(?i)(?:[:\-\s]+)\b(" + "|".join(re.escape(t) for t in ALL_RELIC_TIERS) + r")\b\s*$"
 )
+
+# Ymir relic bases are a closed set that can ONLY pair with the PHY / Magic tiers.
+YMIR_RELIC_TIERS = ("PHY", "Magic")
+
+YMIR_BASE_ALIAS_MAP = {
+    "ymir's crown": "Ymir's Crown",
+    "ymirs crown": "Ymir's Crown",
+    "ymir crown": "Ymir's Crown",
+    "ymir's wing": "Ymir's Wings",
+    "ymir's wings": "Ymir's Wings",
+    "ymirs wing": "Ymir's Wings",
+    "ymirs wings": "Ymir's Wings",
+    "ymir wing": "Ymir's Wings",
+    "ymir wings": "Ymir's Wings",
+    "ymir's emblem": "Ymir's Emblem",
+    "ymirs emblem": "Ymir's Emblem",
+    "ymir emblem": "Ymir's Emblem",
+    "ymir's pendant": "Ymir's Pendant",
+    "ymirs pendant": "Ymir's Pendant",
+    "ymir pendant": "Ymir's Pendant",
+}
+
+# Chests are a flat (tier-less) category. Only this item is currently legal.
+VALID_CHEST_CANONICAL_NAMES = {
+    "Ymir's Radiant Orange Chest",
+}
+
+CHEST_ALIAS_MAP = {
+    "ymir's radiant orange chest": "Ymir's Radiant Orange Chest",
+    "ymirs radiant orange chest": "Ymir's Radiant Orange Chest",
+    "ymir radiant orange chest": "Ymir's Radiant Orange Chest",
+    "radiant orange chest": "Ymir's Radiant Orange Chest",
+    "ymir's orange chest": "Ymir's Radiant Orange Chest",
+    "ymir's radiant chest": "Ymir's Radiant Orange Chest",
+}
+
+
+def normalize_relic_tier(raw_tier: str) -> str:
+    """Canonicalizes a raw relic tier token (e.g. 'phy' -> 'PHY', 'devine' -> 'Divine')."""
+    rt = (raw_tier or "").lower().strip()
+    if rt in ("divine", "devine"):
+        return "Divine"
+    if rt == "phy":
+        return "PHY"
+    if rt in ("ice coffin", "sword tomb", "shadow shackle"):
+        return " ".join(w.capitalize() for w in rt.split())
+    return rt.capitalize()
+
+
+def normalize_ymir_base(base_name: str) -> Optional[str]:
+    """Returns the canonical Ymir base name if the input is a recognized Ymir base, else None."""
+    if not base_name:
+        return None
+    b = base_name.replace("’", "'").replace("`", "'")
+    b = re.sub(r"[:\-_~|]+$", "", b)
+    key = re.sub(r"\s+", " ", b).strip().lower()
+    return YMIR_BASE_ALIAS_MAP.get(key)
 
 # 14 Official Guild Auction Gear Items (Canonical Base Names)
 VALID_GEAR_CANONICAL_BASES = {
@@ -212,6 +273,10 @@ CARD_KEYWORDS = (
     "mistress", "angeling",
 )
 
+CHEST_KEYWORDS = (
+    "chest",
+)
+
 
 def extract_gear_tier_level(text: str) -> int:
     """
@@ -262,6 +327,11 @@ def is_valid_gear_canonical(canonical_item: str) -> bool:
 def is_valid_card_canonical(canonical_item: str) -> bool:
     """Checks if a canonical item name is one of the 8 official Mirage Cards."""
     return canonical_item in VALID_CARD_CANONICAL_NAMES
+
+
+def is_valid_chest_canonical(canonical_item: str) -> bool:
+    """Checks if a canonical item name is one of the official flat Chest items."""
+    return canonical_item in VALID_CHEST_CANONICAL_NAMES
 
 
 def guarded_fuzzy_match_card(clean: str) -> Optional[str]:
@@ -398,13 +468,16 @@ def normalize_item_category(category_input: Optional[str], item_name: str) -> st
     Enforces guild domain rules:
     - Any item containing card keywords -> Card
     - Any item containing gear keywords -> Gear
-    - Otherwise -> verified Gear/Card/Relic from input (or Relic fallback)
+    - Any item containing chest keywords -> Chest
+    - Otherwise -> verified Gear/Card/Relic/Chest from input (or Relic fallback)
     """
     item_lower = (item_name or "").lower()
     if any(k in item_lower for k in CARD_KEYWORDS):
         return "Card"
     if any(k in item_lower for k in GEAR_KEYWORDS):
         return "Gear"
+    if any(k in item_lower for k in CHEST_KEYWORDS):
+        return "Chest"
 
     cat_clean = (category_input or "").strip().lower()
     if cat_clean in ("gear", "gears"):
@@ -413,6 +486,8 @@ def normalize_item_category(category_input: Optional[str], item_name: str) -> st
         return "Card"
     if cat_clean in ("relic", "relics"):
         return "Relic"
+    if cat_clean in ("chest", "chests"):
+        return "Chest"
     return "Relic"
 
 
@@ -519,12 +594,7 @@ def canonicalize_item_name(raw_name: str, category: str) -> str:
 
         if tier_match:
             raw_tier = tier_match.group(1).lower().strip()
-            if raw_tier in ("divine", "devine"):
-                tier = "Divine"
-            elif raw_tier in ("ice coffin", "sword tomb", "shadow shackle"):
-                tier = " ".join(w.capitalize() for w in raw_tier.split())
-            else:
-                tier = raw_tier.capitalize()
+            tier = normalize_relic_tier(raw_tier)
             base_name = name[:tier_match.start()].strip()
 
         # Clean trailing separators from base_name
@@ -552,12 +622,32 @@ def canonicalize_item_name(raw_name: str, category: str) -> str:
                 title_words.append(w.capitalize())
         base_name = " ".join(title_words)
 
+        # Normalize Ymir bases (e.g. "Ymir's Wing" -> "Ymir's Wings")
+        ymir_base = normalize_ymir_base(base_name)
+        if ymir_base:
+            base_name = ymir_base
+
         if not base_name or not re.search(r"[A-Za-z]{2,}", base_name):
             return ""
 
         if tier:
             return f"{base_name}: {tier}"
         return base_name
+
+    if cat == "Chest":
+        # Chests are flat (tier-less); strip any trailing tier and canonicalize.
+        name = re.sub(r"[()\[\]]", " ", name)
+        name = re.sub(r"\s+", " ", name).strip()
+        tier_match = RE_RELIC_TIER_PATTERN.search(name)
+        if tier_match:
+            name = name[:tier_match.start()].strip()
+        name = re.sub(r"[:\-_~|]+$", "", name).strip()
+        clean = name.lower()
+        if clean in CHEST_ALIAS_MAP:
+            return CHEST_ALIAS_MAP[clean]
+        if "chest" in clean and "ymir" in clean and "radiant" in clean and "orange" in clean:
+            return "Ymir's Radiant Orange Chest"
+        return name
 
     # Other / Fallback
     name = re.sub(r"[()\[\]]", "", name)
@@ -584,8 +674,8 @@ def parse_auction_post(content: str) -> ParseResult:
     Parses a Discord auction request message strictly.
     Supports single or multiple request blocks per message.
     Ignores stray IGN/Team lines.
-    Requires Category (Gear/Card/Relic), Item, and Qty (1-10) for every block.
-    Auto-classifies items containing 'royal' as Gear and 'card' as Card.
+    Requires Category (Gear/Card/Relic/Chest), Item, and Qty (1-10) for every block.
+    Auto-classifies items containing 'royal' as Gear, 'card' as Card, and 'chest' as Chest.
     """
     if not content or not content.strip():
         return ParseResult(is_valid=False, items=[], error_message="Empty message.")
@@ -613,6 +703,8 @@ def parse_auction_post(content: str) -> ParseResult:
                 b["category"] = "Gear"
             elif any(k in item_lower for k in CARD_KEYWORDS):
                 b["category"] = "Card"
+            elif any(k in item_lower for k in CHEST_KEYWORDS):
+                b["category"] = "Chest"
             else:
                 return "Incomplete request block. Missing: Category."
         else:
@@ -621,10 +713,12 @@ def parse_auction_post(content: str) -> ParseResult:
                 b["category"] = "Gear"
             elif any(k in item_lower for k in CARD_KEYWORDS):
                 b["category"] = "Card"
+            elif any(k in item_lower for k in CHEST_KEYWORDS):
+                b["category"] = "Chest"
             else:
                 cat_norm = str(cat_val).lower().strip()
                 if cat_norm not in ALLOWED_CATEGORIES:
-                    return f"Invalid category '{cat_val}'. Allowed categories: Gear, Card, Relic."
+                    return f"Invalid category '{cat_val}'. Allowed categories: Gear, Card, Relic, Chest."
                 b["category"] = ALLOWED_CATEGORIES[cat_norm]
 
         # Tier & base validation for Relics (B06-F15)
@@ -637,6 +731,19 @@ def parse_auction_post(content: str) -> ParseResult:
             raw_relic_base = re.sub(r"[:\-_~|()\[\]]+$", "", item_str[:tier_match.start()].strip()).strip()
             if not raw_relic_base or not re.search(r"[A-Za-z]{2,}", raw_relic_base) or raw_relic_base.lower() in ALL_RELIC_TIERS:
                 return f"Relic item '{item_str}' is missing a valid base relic name before the tier."
+            # Ymir bases are restricted to the PHY / Magic tiers (and vice versa).
+            tier_norm = normalize_relic_tier(tier_match.group(1))
+            is_ymir_base = normalize_ymir_base(raw_relic_base) is not None
+            if is_ymir_base and tier_norm not in YMIR_RELIC_TIERS:
+                return (
+                    f"Ymir relic '{item_str}' must use a PHY or Magic tier "
+                    f"(e.g. \"Ymir's Crown: PHY\", \"Ymir's Pendant: Magic\")."
+                )
+            if (not is_ymir_base) and tier_norm in YMIR_RELIC_TIERS:
+                return (
+                    f"Tier '{tier_norm}' is reserved for Ymir relics (Ymir's Crown, Wings, Emblem, Pendant). "
+                    f"Use a standard tier such as Divine, Sage, or Destiny for '{raw_relic_base}'."
+                )
 
         blocks.append(b)
         return None
@@ -878,6 +985,26 @@ def parse_auction_post(content: str) -> ParseResult:
                 AuctionItemRequest(
                     category="Card",
                     item=item_str,
+                    qty=qty_val,
+                    canonical_item=canon
+                )
+            )
+
+        elif cat_str == "Chest":
+            canon = canonicalize_item_name(item_str, "Chest")
+            if not is_valid_chest_canonical(canon):
+                return ParseResult(
+                    is_valid=False,
+                    items=[],
+                    error_message=(
+                        f"❌ Invalid Chest item '{item_str}'. Guild Auction only allows the official "
+                        f"flat chest: Ymir's Radiant Orange Chest."
+                    )
+                )
+            parsed_items.append(
+                AuctionItemRequest(
+                    category="Chest",
+                    item=canon,
                     qty=qty_val,
                     canonical_item=canon
                 )
