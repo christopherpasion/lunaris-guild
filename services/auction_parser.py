@@ -86,6 +86,10 @@ RE_RELIC_TIER_PATTERN = re.compile(
     r"(?i)(?:[:\-\s]+)\b(" + "|".join(re.escape(t) for t in ALL_RELIC_TIERS) + r")\b\s*$"
 )
 
+# Matches a PHY / Magic token glued to the end of a base name (e.g. the "PHY" in
+# "Ymir's Crown PHY"), used to detect double-tier inputs such as "Ymir's Crown PHY: Sage".
+RE_YIMIR_TIER_SUFFIX = re.compile(r"(?i)(?:[:\-\s]+)(phy|magic)\s*$")
+
 # Ymir relic bases are a closed set that can ONLY pair with the PHY / Magic tiers.
 YMIR_RELIC_TIERS = ("PHY", "Magic")
 
@@ -733,6 +737,14 @@ def parse_auction_post(content: str) -> ParseResult:
                 return f"Relic item '{item_str}' is missing a valid base relic name before the tier."
             # Ymir bases are restricted to the PHY / Magic tiers (and vice versa).
             tier_norm = normalize_relic_tier(tier_match.group(1))
+            # Reject double-tier inputs such as "Ymir's Crown PHY: Sage": the base itself
+            # carries a PHY / Magic token, so the trailing tier is bogus and cannot be trusted.
+            stray_ymir = RE_YIMIR_TIER_SUFFIX.search(raw_relic_base)
+            if stray_ymir and normalize_ymir_base(raw_relic_base[:stray_ymir.start()].strip(" :-_~|")):
+                return (
+                    f"Relic item '{item_str}' specifies two tiers. A Ymir relic takes exactly one "
+                    f"PHY or Magic tier (e.g. \"Ymir's Crown: PHY\")."
+                )
             is_ymir_base = normalize_ymir_base(raw_relic_base) is not None
             if is_ymir_base and tier_norm not in YMIR_RELIC_TIERS:
                 return (

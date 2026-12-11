@@ -115,3 +115,64 @@ export const CANONICAL_AUCTION_CATALOG: Record<"Card" | "Gear" | "Relic" | "Ches
   Relic: CANONICAL_RELICS,
   Chest: CANONICAL_CHESTS
 };
+
+const YMIR_BASE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/ymir'?s?\s+crown/i, "Ymir's Crown"],
+  [/ymir'?s?\s+wings?/i, "Ymir's Wings"],
+  [/ymir'?s?\s+emblem/i, "Ymir's Emblem"],
+  [/ymir'?s?\s+pendant/i, "Ymir's Pendant"]
+];
+
+/** Resolves free-text to a recognized Ymir relic base name, or null when it is not one. */
+export function resolveYmirBase(itemName: string): string | null {
+  const normalized = (itemName || "").replace(/[\u2018\u2019`]/g, "'");
+  for (const [pattern, base] of YMIR_BASE_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return base;
+    }
+  }
+  return null;
+}
+
+export type AuctionItemValidation =
+  | { ok: true; canonicalItem?: string }
+  | { ok: false; error: string };
+
+/**
+ * Cross-validates a free-text item against the selected category so the web portal cannot
+ * file an item under the wrong category (e.g. a Chest as a Relic) or attach an illegal tier.
+ * Mirrors the Discord bot rules in services/auction_parser.py.
+ */
+export function validateAuctionItemForCategory(category: string, itemName: string): AuctionItemValidation {
+  const raw = (itemName || "").trim();
+  const lower = raw.replace(/[\u2018\u2019`]/g, "'").toLowerCase();
+  const cat = (category || "").trim().toLowerCase();
+
+  // Chests are a flat, tier-less category and must not be filed elsewhere.
+  const isChestItem = lower.includes("radiant orange chest") || (lower.includes("chest") && lower.includes("ymir"));
+  if (isChestItem) {
+    if (cat !== "chest") {
+      return { ok: false, error: `'${raw}' is a Chest item. Please select the Chest category.` };
+    }
+    return { ok: true, canonicalItem: CANONICAL_CHESTS[0] };
+  }
+
+  // Ymir relics take exactly one tier, and only PHY or Magic.
+  const ymirBase = resolveYmirBase(raw);
+  if (ymirBase) {
+    if (cat !== "relic") {
+      return { ok: false, error: `'${raw}' is a Relic item. Please select the Relic category.` };
+    }
+    const tierMatch = raw.match(/(?:[:\-\s]+)([A-Za-z]+)\s*$/);
+    const tier = (tierMatch?.[1] || "").toLowerCase();
+    if (tier !== "phy" && tier !== "magic") {
+      return {
+        ok: false,
+        error: `Ymir relic '${raw}' must use exactly one PHY or Magic tier (e.g. "${ymirBase}: PHY").`
+      };
+    }
+    return { ok: true, canonicalItem: `${ymirBase}: ${tier === "phy" ? "PHY" : "Magic"}` };
+  }
+
+  return { ok: true };
+}

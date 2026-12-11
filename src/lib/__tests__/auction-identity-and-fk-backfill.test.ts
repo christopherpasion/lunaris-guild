@@ -234,4 +234,71 @@ describe("Auction Identity Backfill & Foreign Key Integrity", () => {
       expect(insertedRows[0].ign).toBe("Oinkie");
     });
   });
+
+  describe("Auction item / category cross-validation", () => {
+    const session = {
+      ok: true,
+      user: { id: "user-uuid-1", ign: "Oinkie", role: "member", discordId: "386404730953269253" },
+      member: { id: "mem-oinkie-uuid", ign: "Oinkie", role: "member", guild_id: "0ffee6ae-2ae3-49bf-a826-bd6844e04cf0" }
+    };
+
+    const postRequest = (category: string, itemName: string) =>
+      auctionRequestPost(
+        new Request("https://lunaris-olive.vercel.app/api/member/auction/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ category, itemName, quantity: 1 })
+        })
+      );
+
+    it("rejects a Chest item submitted under the Relic category", async () => {
+      mockValidateServerSession.mockResolvedValue(session);
+      const insertSpy = vi.fn().mockResolvedValue({ error: null });
+      mockFrom.mockImplementation((table: string) =>
+        table === "auction_requests" ? { insert: insertSpy } : {}
+      );
+
+      const res = await postRequest("Relic", "Ymir's Radiant Orange Chest: Omniverse");
+      const json = await res.json();
+      expect(res.status).toBe(400);
+      expect(json.success).toBe(false);
+      expect(String(json.error)).toContain("Chest item");
+      expect(insertSpy).not.toHaveBeenCalled();
+    });
+
+    it("rejects a Ymir relic carrying a non PHY/Magic tier", async () => {
+      mockValidateServerSession.mockResolvedValue(session);
+      const insertSpy = vi.fn().mockResolvedValue({ error: null });
+      mockFrom.mockImplementation((table: string) =>
+        table === "auction_requests" ? { insert: insertSpy } : {}
+      );
+
+      const res = await postRequest("Relic", "Ymir's Crown PHY: Sage");
+      const json = await res.json();
+      expect(res.status).toBe(400);
+      expect(String(json.error)).toContain("PHY or Magic");
+      expect(insertSpy).not.toHaveBeenCalled();
+    });
+
+    it("canonicalizes a valid Ymir relic tier submitted from the web portal", async () => {
+      mockValidateServerSession.mockResolvedValue(session);
+      let insertedRows: any[] = [];
+      mockFrom.mockImplementation((table: string) =>
+        table === "auction_requests"
+          ? {
+              insert: vi.fn().mockImplementation((rows: any[]) => {
+                insertedRows = rows;
+                return Promise.resolve({ error: null });
+              })
+            }
+          : {}
+      );
+
+      const res = await postRequest("Relic", "ymir's wings - phy");
+      const json = await res.json();
+      expect(res.status).toBe(200);
+      expect(json.success).toBe(true);
+      expect(insertedRows[0].canonical_item).toBe("Ymir's Wings: PHY");
+    });
+  });
 });

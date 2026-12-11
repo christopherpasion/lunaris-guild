@@ -763,6 +763,19 @@ def test_ymir_tier_and_base_restrictions():
     assert "reserved for Ymir relics" in res_non2.error_message
 
 
+def test_ymir_double_tier_is_rejected():
+    # Regression: a PHY / Magic token glued into the base followed by a bogus trailing tier
+    # was previously accepted (the base no longer matched the Ymir alias map, bypassing the rule).
+    for text in (
+        "Category: Relic\nItem: Ymir's Crown PHY: Sage\nQty: 1",
+        "Category: Relic\nItem: Ymir's Wings PHY - Divine\nQty: 1",
+        "Category: Relic\nItem: Ymir's Pendant: Magic: Omniverse\nQty: 1",
+    ):
+        res = parse_auction_post(text)
+        assert not res.is_valid, text
+        assert "specifies two tiers" in res.error_message, text
+
+
 if __name__ == "__main__":
     import tests.conftest  # Neutralize live DB in standalone mode (B22-F01)
     tests = [obj for name, obj in list(globals().items()) if name.startswith("test_") and callable(obj)]

@@ -10,6 +10,7 @@ import {
 import { postDiscordChannelMessage } from "@/src/lib/discord-rest";
 import { supabase } from "@/src/lib/supabase";
 import { validateRequestOrigin } from "@/src/lib/origin-validation";
+import { validateAuctionItemForCategory } from "@/src/data/auction-catalog";
 
 export const dynamic = "force-dynamic";
 
@@ -99,6 +100,14 @@ export async function POST(request: Request) {
       );
     }
 
+    // Cross-validate the free-text item against the selected category (prevents e.g. a
+    // Chest item being filed as a Relic, or a Ymir relic carrying a non PHY/Magic tier).
+    const itemValidation = validateAuctionItemForCategory(matchedCategory, cleanItem);
+    if (!itemValidation.ok) {
+      return NextResponse.json({ success: false, error: itemValidation.error }, { status: 400 });
+    }
+    const canonicalItem = itemValidation.canonicalItem || cleanItem;
+
     let parsedQty = 1;
     if (quantity !== undefined && quantity !== null && quantity !== "") {
       if (typeof quantity === "number" && Number.isInteger(quantity)) {
@@ -136,7 +145,7 @@ export async function POST(request: Request) {
         ign: user.ign,
         category: matchedCategory,
         item: cleanItem,
-        canonical_item: cleanItem,
+        canonical_item: canonicalItem,
         unit_label: `${i}/${qty}`,
         status: "Pending",
         message_link: "",
