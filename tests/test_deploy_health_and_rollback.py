@@ -1,4 +1,6 @@
+import ast
 import os
+import re
 import subprocess
 from unittest.mock import MagicMock, patch
 import pytest
@@ -8,6 +10,15 @@ from scripts.deploy_to_oracle import (
     build_rollback_command,
     deploy,
 )
+
+_EMBEDDED_PROBE_RE = re.compile(r'-c "(.*)"$', re.DOTALL)
+
+
+def extract_embedded_probe_script(command: str) -> str:
+    """Return the Python source embedded in the probe command's double-quoted `-c` argument."""
+    match = _EMBEDDED_PROBE_RE.search(command)
+    assert match, "probe command must embed its script in a double-quoted -c argument"
+    return match.group(1)
 
 
 def test_build_health_probe_command():
@@ -19,6 +30,34 @@ def test_build_health_probe_command():
     assert "status" in cmd
     assert "restart_time" in cmd
     assert "crash-looping" in cmd
+
+
+def test_build_health_probe_command_embeds_valid_python():
+    """
+    Regression guard: the probe runs via `python -c "<script>"`, so the embedded script
+    MUST be syntactically valid Python. It was previously collapsed onto one `;`-joined
+    line, which put a `while` body on the header's line -> SyntaxError on every deploy ->
+    a false step-5 failure -> an automatic rollback that overwrote the live SQLite DB.
+    """
+    cmd = build_health_probe_command("/home/ubuntu/ahc-bot", service_name="ahc-bot", probe_seconds=15)
+    probe_script = extract_embedded_probe_script(cmd)
+
+    ast.parse(probe_script)
+
+    # The script sits inside an outer double-quoted shell argument, so any of these
+    # characters would be consumed/mangled by the remote shell before Python sees them.
+    for unsafe in ('"', "\\", "$", "`"):
+        assert unsafe not in probe_script, (
+            f"embedded probe script must not contain shell-unsafe character {unsafe!r}"
+        )
+
+
+def test_build_health_probe_command_interpolates_arguments():
+    cmd = build_health_probe_command("/opt/custom-bot", service_name="other-bot", probe_seconds=42)
+    probe_script = extract_embedded_probe_script(cmd)
+    assert "svc = 'other-bot'" in probe_script
+    assert "duration = 42" in probe_script
+    assert "/opt/custom-bot/venv/bin/python" in cmd
 
 
 def test_build_rollback_command():

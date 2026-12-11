@@ -324,31 +324,38 @@ def build_health_probe_command(remote_dir: str, service_name: str = "ahc-bot", p
     Build a remote python command that actively monitors PM2 process stability
     over probe_seconds (confirming status == 'online' and restart counter stability).
     """
-    probe_script = (
-        "import json, subprocess, time, sys; "
-        f"svc = {service_name!r}; "
-        f"duration = {probe_seconds!r}; "
-        "start_t = time.time(); "
-        "initial_restarts = None; "
-        "while time.time() - start_t < duration: "
-        "    time.sleep(3); "
-        "    try: "
-        "        out = subprocess.check_output(['pm2', 'jlist']).decode('utf-8'); "
-        "        procs = json.loads(out); "
-        "    except Exception as e: "
-        "        sys.exit(f'ERROR: Failed reading pm2 jlist: {e}'); "
-        "    target = next((p for p in procs if p.get('name') == svc), None); "
-        "    if not target: "
-        "        sys.exit(f'ERROR: Service {svc} not found in pm2'); "
-        "    status = target.get('pm2_env', {}).get('status'); "
-        "    restarts = target.get('pm2_env', {}).get('restart_time', 0); "
-        "    if initial_restarts is None: initial_restarts = restarts; "
-        "    if status != 'online': "
-        "        sys.exit(f'ERROR: Service {svc} status is {status} (expected online)'); "
-        "    if restarts > initial_restarts: "
-        "        sys.exit(f'ERROR: Service {svc} is crash-looping (restarts: {initial_restarts} -> {restarts})'); "
-        "print(f'Service {svc} verified online and stable over {duration}s'); "
-        "sys.exit(0)"
+    # Emitted as real multi-line Python: a `while` block cannot be collapsed onto a
+    # single `;`-separated line, so the script is newline-joined instead. The body is
+    # safe to embed verbatim inside the double-quoted `-c "..."` shell argument because
+    # it contains no double quotes, backslashes, `$`, or backticks.
+    probe_script = "\n".join(
+        [
+            "import json, subprocess, time, sys",
+            f"svc = {service_name!r}",
+            f"duration = {probe_seconds!r}",
+            "start_t = time.time()",
+            "initial_restarts = None",
+            "while time.time() - start_t < duration:",
+            "    time.sleep(3)",
+            "    try:",
+            "        out = subprocess.check_output(['pm2', 'jlist']).decode('utf-8')",
+            "        procs = json.loads(out)",
+            "    except Exception as e:",
+            "        sys.exit(f'ERROR: Failed reading pm2 jlist: {e}')",
+            "    target = next((p for p in procs if p.get('name') == svc), None)",
+            "    if not target:",
+            "        sys.exit(f'ERROR: Service {svc} not found in pm2')",
+            "    status = target.get('pm2_env', {}).get('status')",
+            "    restarts = target.get('pm2_env', {}).get('restart_time', 0)",
+            "    if initial_restarts is None:",
+            "        initial_restarts = restarts",
+            "    if status != 'online':",
+            "        sys.exit(f'ERROR: Service {svc} status is {status} (expected online)')",
+            "    if restarts > initial_restarts:",
+            "        sys.exit(f'ERROR: Service {svc} is crash-looping (restarts: {initial_restarts} -> {restarts})')",
+            "print(f'Service {svc} verified online and stable over {duration}s')",
+            "sys.exit(0)",
+        ]
     )
     return (
         f"PY_BIN={remote_dir}/venv/bin/python; "
