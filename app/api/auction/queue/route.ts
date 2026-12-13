@@ -17,7 +17,7 @@ export interface AuctionQueueBidder {
 
 export interface AuctionQueueItem {
   itemName: string;
-  category: "Card" | "Gear" | "Relic" | "Chest";
+  category: "Card" | "Gear" | "Relic" | "Chest" | "Material";
   totalUnits: number;
   totalBidders: number;
   bidders: AuctionQueueBidder[];
@@ -314,7 +314,13 @@ export async function GET(request: Request) {
     }
 
     // Parse category priorities
-    let priorities: { Card: string[]; Relic: string[]; Gear: string[]; Chest: string[] } = { Card: [], Relic: [], Gear: [], Chest: [] };
+    let priorities: { Card: string[]; Relic: string[]; Gear: string[]; Chest: string[]; Material: string[] } = {
+      Card: [],
+      Relic: [],
+      Gear: [],
+      Chest: [],
+      Material: []
+    };
     if (settingRow?.value) {
       try {
         const parsed = typeof settingRow.value === "string" ? JSON.parse(settingRow.value) : settingRow.value;
@@ -323,7 +329,8 @@ export async function GET(request: Request) {
             Card: Array.isArray(parsed.Card) ? parsed.Card : [],
             Relic: Array.isArray(parsed.Relic) ? parsed.Relic : [],
             Gear: Array.isArray(parsed.Gear) ? parsed.Gear : [],
-            Chest: Array.isArray(parsed.Chest) ? parsed.Chest : []
+            Chest: Array.isArray(parsed.Chest) ? parsed.Chest : [],
+            Material: Array.isArray(parsed.Material) ? parsed.Material : []
           };
         }
       } catch (e) {
@@ -353,6 +360,7 @@ export async function GET(request: Request) {
     const relicPrioMap = buildPriorityMap(priorities.Relic);
     const gearPrioMap = buildPriorityMap(priorities.Gear);
     const chestPrioMap = buildPriorityMap(priorities.Chest);
+    const materialPrioMap = buildPriorityMap(priorities.Material);
 
     const getPrioMapForCategory = (cat: string) => {
       const c = cat.toLowerCase();
@@ -360,6 +368,7 @@ export async function GET(request: Request) {
       if (c === "relic") return relicPrioMap;
       if (c === "gear") return gearPrioMap;
       if (c === "chest") return chestPrioMap;
+      if (c === "material") return materialPrioMap;
       return null;
     };
 
@@ -369,7 +378,7 @@ export async function GET(request: Request) {
     // Prevents collisions between items sharing the same name across Card, Relic, and Gear
     const groupedMap = new Map<string, {
       itemName: string;
-      category: "Card" | "Gear" | "Relic" | "Chest";
+      category: "Card" | "Gear" | "Relic" | "Chest" | "Material";
       biddersMap: Map<string, { qty: number; requestId: string; firstRequested: string; memberId?: string | null }>;
       totalUnits: number;
     }>();
@@ -378,10 +387,11 @@ export async function GET(request: Request) {
       const itemKey = (r.canonical_item || "Unknown Item").trim();
       const rawCat = (r.category || "Gear").trim();
       const rawCatLower = rawCat.toLowerCase();
-      const cat: "Card" | "Gear" | "Relic" | "Chest" =
+      const cat: "Card" | "Gear" | "Relic" | "Chest" | "Material" =
         rawCatLower === "card" || rawCatLower === "cards" ? "Card" :
         rawCatLower === "relic" || rawCatLower === "relics" ? "Relic" :
         rawCatLower === "chest" || rawCatLower === "chests" ? "Chest" :
+        rawCatLower === "material" || rawCatLower === "materials" ? "Material" :
         "Gear";
       const groupKey = `${cat.toLowerCase()}:::${itemKey.toLowerCase()}`;
       const rawIgn = (r.ign || "Anonymous").trim();
@@ -472,6 +482,7 @@ export async function GET(request: Request) {
     const gearUnits = items.filter((i) => i.category.toLowerCase() === "gear").reduce((sum, i) => sum + i.totalUnits, 0);
     const relicUnits = items.filter((i) => i.category.toLowerCase() === "relic").reduce((sum, i) => sum + i.totalUnits, 0);
     const chestUnits = items.filter((i) => i.category.toLowerCase() === "chest").reduce((sum, i) => sum + i.totalUnits, 0);
+    const materialUnits = items.filter((i) => i.category.toLowerCase() === "material").reduce((sum, i) => sum + i.totalUnits, 0);
 
     const recentAwards = (awardedData || []).map((row) => ({
       requestId: isOfficer || (sessionUser.ign && row.ign?.toLowerCase() === sessionUser.ign.toLowerCase()) ? row.request_id : undefined,
@@ -494,7 +505,8 @@ export async function GET(request: Request) {
         cards: cardUnits,
         gears: gearUnits,
         relics: relicUnits,
-        chests: chestUnits
+        chests: chestUnits,
+        materials: materialUnits
       },
       items,
       recentAwards,

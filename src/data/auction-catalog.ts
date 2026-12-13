@@ -106,14 +106,20 @@ export const CANONICAL_RELICS: readonly string[] = [
 ] as const;
 
 export const CANONICAL_CHESTS: readonly string[] = [
-  "Ymir's Radiant Orange Chest"
+  "Ymir's Radiant Orange Chest",
+  "Ymir's Amethyst Chest"
 ] as const;
 
-export const CANONICAL_AUCTION_CATALOG: Record<"Card" | "Gear" | "Relic" | "Chest", readonly string[]> = {
+export const CANONICAL_MATERIALS: readonly string[] = [
+  "Ymir Crystal"
+] as const;
+
+export const CANONICAL_AUCTION_CATALOG: Record<"Card" | "Gear" | "Relic" | "Chest" | "Material", readonly string[]> = {
   Card: CANONICAL_CARDS,
   Gear: CANONICAL_GEARS,
   Relic: CANONICAL_RELICS,
-  Chest: CANONICAL_CHESTS
+  Chest: CANONICAL_CHESTS,
+  Material: CANONICAL_MATERIALS
 };
 
 const YMIR_BASE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
@@ -122,6 +128,66 @@ const YMIR_BASE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/ymir'?s?\s+emblem/i, "Ymir's Emblem"],
   [/ymir'?s?\s+pendant/i, "Ymir's Pendant"]
 ];
+
+const FLAT_TRAILING_TIER_RE =
+  /(?:[:\-\s]+)\b(sage|divine|devine|aurora|celestial|omniverse|destiny|phy|magic)\b\s*$/i;
+
+function normalizeFlatItemKey(itemName: string): string {
+  let clean = (itemName || "")
+    .replace(/[\u2018\u2019`]/g, "'")
+    .replace(/[()[\]]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  clean = clean.replace(FLAT_TRAILING_TIER_RE, "").trim();
+  clean = clean.replace(/[:\-_~|]+$/, "").trim();
+  return clean.toLowerCase();
+}
+
+const CHEST_ALIAS_MAP: Record<string, string> = {
+  "ymir's radiant orange chest": "Ymir's Radiant Orange Chest",
+  "ymirs radiant orange chest": "Ymir's Radiant Orange Chest",
+  "ymir radiant orange chest": "Ymir's Radiant Orange Chest",
+  "radiant orange chest": "Ymir's Radiant Orange Chest",
+  "ymir's orange chest": "Ymir's Radiant Orange Chest",
+  "ymir's radiant chest": "Ymir's Radiant Orange Chest",
+  "ymir's amethyst chest": "Ymir's Amethyst Chest",
+  "ymirs amethyst chest": "Ymir's Amethyst Chest",
+  "ymir amethyst chest": "Ymir's Amethyst Chest",
+  "amethyst chest": "Ymir's Amethyst Chest"
+};
+
+const MATERIAL_ALIAS_MAP: Record<string, string> = {
+  "ymir crystal": "Ymir Crystal",
+  "ymir's crystal": "Ymir Crystal",
+  "ymirs crystal": "Ymir Crystal"
+};
+
+/** Resolves free-text to a canonical Chest item name, or null if unrecognized/ambiguous. */
+export function resolveChestItem(itemName: string): string | null {
+  const clean = normalizeFlatItemKey(itemName);
+  if (!clean) return null;
+  if (CHEST_ALIAS_MAP[clean]) return CHEST_ALIAS_MAP[clean];
+  if (clean.includes("chest") && clean.includes("ymir")) {
+    if (clean.includes("radiant") && clean.includes("orange")) {
+      return "Ymir's Radiant Orange Chest";
+    }
+    if (clean.includes("amethyst")) {
+      return "Ymir's Amethyst Chest";
+    }
+  }
+  return null;
+}
+
+/** Resolves free-text to a canonical Material item name, or null if unrecognized. */
+export function resolveMaterialItem(itemName: string): string | null {
+  const clean = normalizeFlatItemKey(itemName);
+  if (!clean) return null;
+  if (MATERIAL_ALIAS_MAP[clean]) return MATERIAL_ALIAS_MAP[clean];
+  if (clean.includes("ymir") && clean.includes("crystal")) {
+    return "Ymir Crystal";
+  }
+  return null;
+}
 
 /** Resolves free-text to a recognized Ymir relic base name, or null when it is not one. */
 export function resolveYmirBase(itemName: string): string | null {
@@ -140,7 +206,7 @@ export type AuctionItemValidation =
 
 /**
  * Cross-validates a free-text item against the selected category so the web portal cannot
- * file an item under the wrong category (e.g. a Chest as a Relic) or attach an illegal tier.
+ * file an item under the wrong category (e.g. a Chest or Material as a Relic) or attach an illegal tier.
  * Mirrors the Discord bot rules in services/auction_parser.py.
  */
 export function validateAuctionItemForCategory(category: string, itemName: string): AuctionItemValidation {
@@ -148,13 +214,34 @@ export function validateAuctionItemForCategory(category: string, itemName: strin
   const lower = raw.replace(/[\u2018\u2019`]/g, "'").toLowerCase();
   const cat = (category || "").trim().toLowerCase();
 
-  // Chests are a flat, tier-less category and must not be filed elsewhere.
-  const isChestItem = lower.includes("radiant orange chest") || (lower.includes("chest") && lower.includes("ymir"));
-  if (isChestItem) {
+  // Chests are a flat, tier-less closed category and must not be filed elsewhere.
+  const resolvedChest = resolveChestItem(raw);
+  if (resolvedChest) {
     if (cat !== "chest") {
       return { ok: false, error: `'${raw}' is a Chest item. Please select the Chest category.` };
     }
-    return { ok: true, canonicalItem: CANONICAL_CHESTS[0] };
+    return { ok: true, canonicalItem: resolvedChest };
+  }
+  if (cat === "chest" || (lower.includes("chest") && lower.includes("ymir"))) {
+    return {
+      ok: false,
+      error: `Invalid Chest item '${raw}'. Allowed Chest items: ${CANONICAL_CHESTS.join(", ")}.`
+    };
+  }
+
+  // Materials are a flat, tier-less closed category and must not be filed elsewhere.
+  const resolvedMaterial = resolveMaterialItem(raw);
+  if (resolvedMaterial) {
+    if (cat !== "material") {
+      return { ok: false, error: `'${raw}' is a Material item. Please select the Material category.` };
+    }
+    return { ok: true, canonicalItem: resolvedMaterial };
+  }
+  if (cat === "material") {
+    return {
+      ok: false,
+      error: `Invalid Material item '${raw}'. Allowed Material items: ${CANONICAL_MATERIALS.join(", ")}.`
+    };
   }
 
   // Ymir relics take exactly one tier, and only PHY or Magic.

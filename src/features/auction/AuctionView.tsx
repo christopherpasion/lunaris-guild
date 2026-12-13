@@ -31,7 +31,7 @@ export interface LiveAuctionBidder {
 
 export interface LiveAuctionItem {
   itemName: string;
-  category: "Card" | "Gear" | "Relic" | "Chest";
+  category: "Card" | "Gear" | "Relic" | "Chest" | "Material";
   totalUnits: number;
   totalBidders: number;
   bidders: LiveAuctionBidder[];
@@ -58,6 +58,7 @@ export interface LiveAuctionPayload {
     gears: number;
     relics: number;
     chests: number;
+    materials: number;
   };
   items: LiveAuctionItem[];
   recentAwards: LiveAwardedItem[];
@@ -66,12 +67,13 @@ export interface LiveAuctionPayload {
     Relic: string[];
     Gear: string[];
     Chest: string[];
+    Material: string[];
   };
   syncedAt: string;
 }
 
 export interface PriorityCategoryColumnProps {
-  category: "Card" | "Relic" | "Gear" | "Chest";
+  category: "Card" | "Relic" | "Gear" | "Chest" | "Material";
   title: string;
   accentClass: string;
   headerBadge: string;
@@ -366,18 +368,19 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
   
   // Tier 1 & Tier 2 Navigation States
   const [viewMode, setViewMode] = useState<"items" | "priority" | "awards">("items");
-  const [itemCategoryFilter, setItemCategoryFilter] = useState<"All" | "Card" | "Gear" | "Relic" | "Chest">("All");
-  const [priorityColumnFilter, setPriorityColumnFilter] = useState<"all" | "Card" | "Relic" | "Gear" | "Chest">("all");
-  const [awardCategoryFilter, setAwardCategoryFilter] = useState<"All" | "Card" | "Gear" | "Relic" | "Chest">("All");
+  const [itemCategoryFilter, setItemCategoryFilter] = useState<"All" | "Card" | "Gear" | "Relic" | "Chest" | "Material">("All");
+  const [priorityColumnFilter, setPriorityColumnFilter] = useState<"all" | "Card" | "Relic" | "Gear" | "Chest" | "Material">("all");
+  const [awardCategoryFilter, setAwardCategoryFilter] = useState<"All" | "Card" | "Gear" | "Relic" | "Chest" | "Material">("All");
   const lastFetchedAtRef = useRef<number>(Date.now());
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
 
   // Priority List State
-  const [priorities, setPriorities] = useState<{ Card: string[]; Relic: string[]; Gear: string[]; Chest: string[] }>({
+  const [priorities, setPriorities] = useState<{ Card: string[]; Relic: string[]; Gear: string[]; Chest: string[]; Material: string[] }>({
     Card: [],
     Relic: [],
     Gear: [],
-    Chest: []
+    Chest: [],
+    Material: []
   });
   const [isSavingPriority, setIsSavingPriority] = useState(false);
   const [priorityError, setPriorityError] = useState<string | null>(null);
@@ -385,7 +388,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
   // Award Loot Pipeline States
   const [awardTarget, setAwardTarget] = useState<{
     itemName: string;
-    category: "Card" | "Gear" | "Relic" | "Chest";
+    category: "Card" | "Gear" | "Relic" | "Chest" | "Material";
     bidder: LiveAuctionBidder;
     rank: number;
   } | null>(null);
@@ -417,7 +420,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
 
   // Undo safety net for drag-and-drop category priority reordering (Pattern B)
   const [priorityUndoToast, setPriorityUndoToast] = useState<{
-    category: "Card" | "Relic" | "Gear" | "Chest";
+    category: "Card" | "Relic" | "Gear" | "Chest" | "Material";
     previousOrder: string[];
     movedIgn: string;
     newRank: number;
@@ -473,7 +476,13 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
       }
       setData(json);
       if (json.priorities) {
-        setPriorities(json.priorities);
+        setPriorities({
+          Card: json.priorities.Card || [],
+          Relic: json.priorities.Relic || [],
+          Gear: json.priorities.Gear || [],
+          Chest: json.priorities.Chest || [],
+          Material: json.priorities.Material || []
+        });
       }
     } catch (err: any) {
       console.error("Auction queue fetch error:", err);
@@ -485,7 +494,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
     }
   };
 
-  const handleUpdateCategoryPriority = async (category: "Card" | "Relic" | "Gear" | "Chest", newOrder: string[]) => {
+  const handleUpdateCategoryPriority = async (category: "Card" | "Relic" | "Gear" | "Chest" | "Material", newOrder: string[]) => {
     setIsSavingPriority(true);
     setPriorityError(null);
     const updated = {
@@ -508,7 +517,13 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
         throw new Error(resJson.error || "Failed to save priority changes");
       }
       if (resJson.priorities) {
-        setPriorities(resJson.priorities);
+        setPriorities({
+          Card: resJson.priorities.Card || [],
+          Relic: resJson.priorities.Relic || [],
+          Gear: resJson.priorities.Gear || [],
+          Chest: resJson.priorities.Chest || [],
+          Material: resJson.priorities.Material || []
+        });
       }
       // Re-fetch queue to apply new priority order
       await fetchAuctionQueue(true);
@@ -522,7 +537,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
   };
 
   const handleReorderWithUndo = async (
-    category: "Card" | "Relic" | "Gear" | "Chest",
+    category: "Card" | "Relic" | "Gear" | "Chest" | "Material",
     newOrder: string[],
     previousOrder: string[],
     movedIgn: string,
@@ -779,7 +794,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
           value={
             isLoading
               ? "..."
-              : `${priorities.Card.length + priorities.Relic.length + priorities.Gear.length + priorities.Chest.length} Members`
+              : `${priorities.Card.length + priorities.Relic.length + priorities.Gear.length + priorities.Chest.length + priorities.Material.length} Members`
           }
         />
       </div>
@@ -834,7 +849,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                 : "bg-slate-800/80 text-slate-400"
             )}
           >
-            {priorities.Card.length + priorities.Relic.length + priorities.Gear.length + priorities.Chest.length}
+            {priorities.Card.length + priorities.Relic.length + priorities.Gear.length + priorities.Chest.length + priorities.Material.length}
           </span>
         </button>
 
@@ -931,6 +946,18 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
             >
               Chests ({data?.items ? data.items.filter((i) => i.category.toLowerCase() === "chest").length : 0})
             </button>
+            <button
+              type="button"
+              onClick={() => setItemCategoryFilter("Material")}
+              className={cx(
+                "rounded px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-all shrink-0 whitespace-nowrap cursor-pointer",
+                itemCategoryFilter === "Material"
+                  ? "border border-amber-400/80 bg-amber-500/15 text-amber-200 shadow-sm"
+                  : "border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+              )}
+            >
+              Materials ({data?.items ? data.items.filter((i) => i.category.toLowerCase() === "material").length : 0})
+            </button>
           </div>
         )}
 
@@ -996,6 +1023,18 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
             >
               Chests ({priorities.Chest.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setPriorityColumnFilter("Material")}
+              className={cx(
+                "rounded px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-all shrink-0 whitespace-nowrap cursor-pointer",
+                priorityColumnFilter === "Material"
+                  ? "border border-amber-400/80 bg-amber-500/15 text-amber-200 shadow-sm"
+                  : "border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+              )}
+            >
+              Materials ({priorities.Material.length})
+            </button>
           </div>
         )}
 
@@ -1060,6 +1099,18 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
               )}
             >
               Chests ({data?.recentAwards ? data.recentAwards.filter((a) => a.category.toLowerCase() === "chest").length : 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAwardCategoryFilter("Material")}
+              className={cx(
+                "rounded px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-all shrink-0 whitespace-nowrap cursor-pointer",
+                awardCategoryFilter === "Material"
+                  ? "border border-amber-400/80 bg-amber-500/15 text-amber-200 shadow-sm"
+                  : "border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+              )}
+            >
+              Materials ({data?.recentAwards ? data.recentAwards.filter((a) => a.category.toLowerCase() === "material").length : 0})
             </button>
           </div>
         )}
@@ -1289,6 +1340,22 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                 onUpdate={(newOrder) => handleUpdateCategoryPriority("Chest", newOrder)}
                 onReorder={(newOrder, prevOrder, movedIgn, newRank) =>
                   handleReorderWithUndo("Chest", newOrder, prevOrder, movedIgn, newRank)
+                }
+                isSaving={isSavingPriority}
+                searchQuery={searchQuery}
+              />
+            )}
+            {(priorityColumnFilter === "all" || priorityColumnFilter === "Material") && (
+              <PriorityCategoryColumn
+                category="Material"
+                title="Materials Priority"
+                accentClass="border-t-2 border-sky-500/70"
+                headerBadge="border-sky-500/40 bg-sky-500/10 text-sky-300"
+                priorities={priorities.Material}
+                guildMembers={guildMembers}
+                onUpdate={(newOrder) => handleUpdateCategoryPriority("Material", newOrder)}
+                onReorder={(newOrder, prevOrder, movedIgn, newRank) =>
+                  handleReorderWithUndo("Material", newOrder, prevOrder, movedIgn, newRank)
                 }
                 isSaving={isSavingPriority}
                 searchQuery={searchQuery}

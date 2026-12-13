@@ -12,15 +12,17 @@ export interface CategoryPriorities {
   Relic: string[];
   Gear: string[];
   Chest: string[];
+  Material: string[];
 }
 
-function normalizeCategory(cat: unknown): "Card" | "Relic" | "Gear" | "Chest" | null {
+function normalizeCategory(cat: unknown): "Card" | "Relic" | "Gear" | "Chest" | "Material" | null {
   if (typeof cat !== "string") return null;
   const c = cat.trim().toLowerCase();
   if (c === "card" || c === "cards") return "Card";
   if (c === "relic" || c === "relics") return "Relic";
   if (c === "gear" || c === "gears") return "Gear";
   if (c === "chest" || c === "chests") return "Chest";
+  if (c === "material" || c === "materials") return "Material";
   return null;
 }
 
@@ -58,7 +60,7 @@ export async function GET(req?: Request) {
       throw error;
     }
 
-    let priorities: CategoryPriorities = { Card: [], Relic: [], Gear: [], Chest: [] };
+    let priorities: CategoryPriorities = { Card: [], Relic: [], Gear: [], Chest: [], Material: [] };
     if (settingRow?.value) {
       try {
         const parsed = typeof settingRow.value === "string" ? JSON.parse(settingRow.value) : settingRow.value;
@@ -67,7 +69,8 @@ export async function GET(req?: Request) {
             Card: Array.isArray(parsed.Card) ? parsed.Card : [],
             Relic: Array.isArray(parsed.Relic) ? parsed.Relic : [],
             Gear: Array.isArray(parsed.Gear) ? parsed.Gear : [],
-            Chest: Array.isArray(parsed.Chest) ? parsed.Chest : []
+            Chest: Array.isArray(parsed.Chest) ? parsed.Chest : [],
+            Material: Array.isArray(parsed.Material) ? parsed.Material : []
           };
         }
       } catch (e) {
@@ -129,7 +132,8 @@ export async function POST(req: Request) {
         (pObj.Card !== undefined && !isStringArray(pObj.Card, { maxItemLength: 64 })) ||
         (pObj.Relic !== undefined && !isStringArray(pObj.Relic, { maxItemLength: 64 })) ||
         (pObj.Gear !== undefined && !isStringArray(pObj.Gear, { maxItemLength: 64 })) ||
-        (pObj.Chest !== undefined && !isStringArray(pObj.Chest, { maxItemLength: 64 }))
+        (pObj.Chest !== undefined && !isStringArray(pObj.Chest, { maxItemLength: 64 })) ||
+        (pObj.Material !== undefined && !isStringArray(pObj.Material, { maxItemLength: 64 }))
       ) {
         return NextResponse.json({ success: false, error: "Invalid priorities list format" }, { status: 400 });
       }
@@ -204,7 +208,7 @@ export async function POST(req: Request) {
       if (existingSetting?.value) {
         try {
           const parsed = typeof existingSetting.value === "string" ? JSON.parse(existingSetting.value) : existingSetting.value;
-          for (const cat of ["Card", "Relic", "Gear", "Chest"]) {
+          for (const cat of ["Card", "Relic", "Gear", "Chest", "Material"]) {
             if (Array.isArray(parsed?.[cat])) {
               for (const item of parsed[cat]) {
                 if (typeof item === "string" && item.trim()) {
@@ -239,8 +243,8 @@ export async function POST(req: Request) {
       }
     } else if (action === "set") {
       const pObj = (body.priorities || {}) as Record<string, any>;
-      const normalizedPriorities: Record<string, string[]> = { Card: [], Relic: [], Gear: [], Chest: [] };
-      for (const cat of ["Card", "Relic", "Gear", "Chest"] as const) {
+      const normalizedPriorities: Record<string, string[]> = { Card: [], Relic: [], Gear: [], Chest: [], Material: [] };
+      for (const cat of ["Card", "Relic", "Gear", "Chest", "Material"] as const) {
         const list = Array.isArray(pObj[cat]) ? pObj[cat] : [];
         const seenInCat = new Set<string>();
         const sanitizedCatList: string[] = [];

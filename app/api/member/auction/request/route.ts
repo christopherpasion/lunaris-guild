@@ -80,14 +80,14 @@ export async function POST(request: Request) {
       );
     }
 
-    const validCategories = ["Card", "Gear", "Relic", "Chest"];
+    const validCategories = ["Card", "Gear", "Relic", "Chest", "Material"];
     const matchedCategory = validCategories.find(
       (c) => c.toLowerCase() === category.trim().toLowerCase()
     );
 
     if (!matchedCategory) {
       return NextResponse.json(
-        { success: false, error: "Invalid category. Must be Card, Gear, Relic, or Chest." },
+        { success: false, error: "Invalid category. Must be Card, Gear, Relic, Chest, or Material." },
         { status: 400 }
       );
     }

@@ -12,6 +12,8 @@ ALLOWED_CATEGORIES = {
     "relics": "Relic",
     "chest": "Chest",
     "chests": "Chest",
+    "material": "Material",
+    "materials": "Material",
 }
 
 IGNORED_KEYS = {
@@ -111,9 +113,10 @@ YMIR_BASE_ALIAS_MAP = {
     "ymir pendant": "Ymir's Pendant",
 }
 
-# Chests are a flat (tier-less) category. Only this item is currently legal.
+# Chests are a flat (tier-less) category. Only these official items are legal.
 VALID_CHEST_CANONICAL_NAMES = {
     "Ymir's Radiant Orange Chest",
+    "Ymir's Amethyst Chest",
 }
 
 CHEST_ALIAS_MAP = {
@@ -123,6 +126,21 @@ CHEST_ALIAS_MAP = {
     "radiant orange chest": "Ymir's Radiant Orange Chest",
     "ymir's orange chest": "Ymir's Radiant Orange Chest",
     "ymir's radiant chest": "Ymir's Radiant Orange Chest",
+    "ymir's amethyst chest": "Ymir's Amethyst Chest",
+    "ymirs amethyst chest": "Ymir's Amethyst Chest",
+    "ymir amethyst chest": "Ymir's Amethyst Chest",
+    "amethyst chest": "Ymir's Amethyst Chest",
+}
+
+# Materials are a flat (tier-less) category. Only these official items are legal.
+VALID_MATERIAL_CANONICAL_NAMES = {
+    "Ymir Crystal",
+}
+
+MATERIAL_ALIAS_MAP = {
+    "ymir crystal": "Ymir Crystal",
+    "ymir's crystal": "Ymir Crystal",
+    "ymirs crystal": "Ymir Crystal",
 }
 
 
@@ -281,6 +299,13 @@ CHEST_KEYWORDS = (
     "chest",
 )
 
+# Specific Ymir-qualified tokens only — never bare "crystal" (would collide with Relic "Harmony Crystal").
+MATERIAL_KEYWORDS = (
+    "ymir crystal",
+    "ymir's crystal",
+    "ymirs crystal",
+)
+
 
 def extract_gear_tier_level(text: str) -> int:
     """
@@ -336,6 +361,11 @@ def is_valid_card_canonical(canonical_item: str) -> bool:
 def is_valid_chest_canonical(canonical_item: str) -> bool:
     """Checks if a canonical item name is one of the official flat Chest items."""
     return canonical_item in VALID_CHEST_CANONICAL_NAMES
+
+
+def is_valid_material_canonical(canonical_item: str) -> bool:
+    """Checks if a canonical item name is one of the official flat Material items."""
+    return canonical_item in VALID_MATERIAL_CANONICAL_NAMES
 
 
 def guarded_fuzzy_match_card(clean: str) -> Optional[str]:
@@ -473,15 +503,18 @@ def normalize_item_category(category_input: Optional[str], item_name: str) -> st
     - Any item containing card keywords -> Card
     - Any item containing gear keywords -> Gear
     - Any item containing chest keywords -> Chest
-    - Otherwise -> verified Gear/Card/Relic/Chest from input (or Relic fallback)
+    - Any item containing material keywords -> Material
+    - Otherwise -> verified Gear/Card/Relic/Chest/Material from input (or Relic fallback)
     """
-    item_lower = (item_name or "").lower()
+    item_lower = (item_name or "").replace("’", "'").replace("`", "'").lower()
     if any(k in item_lower for k in CARD_KEYWORDS):
         return "Card"
     if any(k in item_lower for k in GEAR_KEYWORDS):
         return "Gear"
     if any(k in item_lower for k in CHEST_KEYWORDS):
         return "Chest"
+    if any(k in item_lower for k in MATERIAL_KEYWORDS):
+        return "Material"
 
     cat_clean = (category_input or "").strip().lower()
     if cat_clean in ("gear", "gears"):
@@ -492,6 +525,8 @@ def normalize_item_category(category_input: Optional[str], item_name: str) -> st
         return "Relic"
     if cat_clean in ("chest", "chests"):
         return "Chest"
+    if cat_clean in ("material", "materials"):
+        return "Material"
     return "Relic"
 
 
@@ -651,6 +686,23 @@ def canonicalize_item_name(raw_name: str, category: str) -> str:
             return CHEST_ALIAS_MAP[clean]
         if "chest" in clean and "ymir" in clean and "radiant" in clean and "orange" in clean:
             return "Ymir's Radiant Orange Chest"
+        if "chest" in clean and "ymir" in clean and "amethyst" in clean:
+            return "Ymir's Amethyst Chest"
+        return name
+
+    if cat == "Material":
+        # Materials are flat (tier-less); strip any trailing tier and canonicalize.
+        name = re.sub(r"[()\[\]]", " ", name)
+        name = re.sub(r"\s+", " ", name).strip()
+        tier_match = RE_RELIC_TIER_PATTERN.search(name)
+        if tier_match:
+            name = name[:tier_match.start()].strip()
+        name = re.sub(r"[:\-_~|]+$", "", name).strip()
+        clean = name.lower()
+        if clean in MATERIAL_ALIAS_MAP:
+            return MATERIAL_ALIAS_MAP[clean]
+        if "ymir" in clean and "crystal" in clean:
+            return "Ymir Crystal"
         return name
 
     # Other / Fallback
@@ -701,7 +753,7 @@ def parse_auction_post(content: str) -> ParseResult:
 
         # If Category line was omitted or misclassified, auto-classify based on item name
         item_str = b.get("item", "")
-        item_lower = item_str.lower()
+        item_lower = item_str.replace("’", "'").replace("`", "'").lower()
         if "category" not in b:
             if any(k in item_lower for k in GEAR_KEYWORDS):
                 b["category"] = "Gear"
@@ -709,6 +761,8 @@ def parse_auction_post(content: str) -> ParseResult:
                 b["category"] = "Card"
             elif any(k in item_lower for k in CHEST_KEYWORDS):
                 b["category"] = "Chest"
+            elif any(k in item_lower for k in MATERIAL_KEYWORDS):
+                b["category"] = "Material"
             else:
                 return "Incomplete request block. Missing: Category."
         else:
@@ -719,10 +773,12 @@ def parse_auction_post(content: str) -> ParseResult:
                 b["category"] = "Card"
             elif any(k in item_lower for k in CHEST_KEYWORDS):
                 b["category"] = "Chest"
+            elif any(k in item_lower for k in MATERIAL_KEYWORDS):
+                b["category"] = "Material"
             else:
                 cat_norm = str(cat_val).lower().strip()
                 if cat_norm not in ALLOWED_CATEGORIES:
-                    return f"Invalid category '{cat_val}'. Allowed categories: Gear, Card, Relic, Chest."
+                    return f"Invalid category '{cat_val}'. Allowed categories: Gear, Card, Relic, Chest, Material."
                 b["category"] = ALLOWED_CATEGORIES[cat_norm]
 
         # Tier & base validation for Relics (B06-F15)
@@ -1010,12 +1066,32 @@ def parse_auction_post(content: str) -> ParseResult:
                     items=[],
                     error_message=(
                         f"❌ Invalid Chest item '{item_str}'. Guild Auction only allows the official "
-                        f"flat chest: Ymir's Radiant Orange Chest."
+                        f"flat chests: Ymir's Radiant Orange Chest, Ymir's Amethyst Chest."
                     )
                 )
             parsed_items.append(
                 AuctionItemRequest(
                     category="Chest",
+                    item=canon,
+                    qty=qty_val,
+                    canonical_item=canon
+                )
+            )
+
+        elif cat_str == "Material":
+            canon = canonicalize_item_name(item_str, "Material")
+            if not is_valid_material_canonical(canon):
+                return ParseResult(
+                    is_valid=False,
+                    items=[],
+                    error_message=(
+                        f"❌ Invalid Material item '{item_str}'. Guild Auction only allows the official "
+                        f"flat material: Ymir Crystal."
+                    )
+                )
+            parsed_items.append(
+                AuctionItemRequest(
+                    category="Material",
                     item=canon,
                     qty=qty_val,
                     canonical_item=canon

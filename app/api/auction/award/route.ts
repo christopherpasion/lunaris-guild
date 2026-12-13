@@ -301,7 +301,7 @@ export async function POST(request: Request) {
 
         if (nextRows.length > 1) {
           const rawCat = String(awardedPayload.category || nextRows[0].category || "").trim().toLowerCase();
-          const normCat: "Card" | "Relic" | "Gear" | "Chest" | null =
+          const normCat: "Card" | "Relic" | "Gear" | "Chest" | "Material" | null =
             rawCat === "card" || rawCat === "cards"
               ? "Card"
               : rawCat === "relic" || rawCat === "relics"
@@ -310,7 +310,9 @@ export async function POST(request: Request) {
                   ? "Gear"
                   : rawCat === "chest" || rawCat === "chests"
                     ? "Chest"
-                    : null;
+                    : rawCat === "material" || rawCat === "materials"
+                      ? "Material"
+                      : null;
 
           if (normCat) {
             try {

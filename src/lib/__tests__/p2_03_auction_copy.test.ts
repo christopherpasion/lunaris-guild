@@ -3,6 +3,7 @@ import { getBidEligibility } from "@/src/lib/auction";
 import {
   CANONICAL_AUCTION_CATALOG,
   CANONICAL_CHESTS,
+  CANONICAL_MATERIALS,
   CANONICAL_RELICS,
   CANONICAL_RELIC_BASES,
   CANONICAL_RELIC_TIERS,
@@ -129,11 +130,14 @@ describe("Auction Catalog: Ymir Relic Tiers & Chest Category", () => {
     }
   });
 
-  it("exposes the flat Chest category with the canonical chest item", () => {
+  it("exposes the flat Chest and Material categories with canonical items", () => {
     expect(CANONICAL_CHESTS).toContain("Ymir's Radiant Orange Chest");
+    expect(CANONICAL_CHESTS).toContain("Ymir's Amethyst Chest");
+    expect(CANONICAL_MATERIALS).toContain("Ymir Crystal");
     expect(CANONICAL_AUCTION_CATALOG.Chest).toBe(CANONICAL_CHESTS);
+    expect(CANONICAL_AUCTION_CATALOG.Material).toBe(CANONICAL_MATERIALS);
     expect(Object.keys(CANONICAL_AUCTION_CATALOG)).toEqual(
-      expect.arrayContaining(["Card", "Gear", "Relic", "Chest"])
+      expect.arrayContaining(["Card", "Gear", "Relic", "Chest", "Material"])
     );
   });
 });

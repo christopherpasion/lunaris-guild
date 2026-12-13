@@ -1,13 +1,14 @@
 """
 scripts/sync_auction_priorities.py
 Authoritative bidirectional synchronization for Guild Auction Category Priority Lists
-between Google Sheets (tab 'Guild Auction', Columns P, Q, R, S) and Supabase / SQLite.
+between Google Sheets (tab 'Guild Auction', Columns P, Q, R, S, T) and Supabase / SQLite.
 
 Columns in Google Sheet:
 - Col P (index 15): Cards Priority
 - Col Q (index 16): Relics Priority
 - Col R (index 17): Gear Priority
 - Col S (index 18): Chests Priority
+- Col T (index 19): Materials Priority
 """
 
 import os
@@ -34,7 +35,7 @@ logger = logging.getLogger("SyncAuctionPriorities")
 
 EXCLUDED_TOKENS = {
     "priority", "cards", "card", "relics", "relic", "gear", "gears",
-    "chest", "chests",
+    "chest", "chests", "material", "materials",
     "ign", "name", "member", "timestamp", "category"
 }
 
@@ -42,7 +43,7 @@ def validate_priorities(priorities: Dict[str, List[str]]) -> bool:
     """Preflight validation of priorities data structure and category values."""
     if not isinstance(priorities, dict):
         raise ValueError(f"Priorities payload must be a dictionary, got {type(priorities).__name__}")
-    for cat in ("Card", "Relic", "Gear", "Chest"):
+    for cat in ("Card", "Relic", "Gear", "Chest", "Material"):
         items = priorities.get(cat, [])
         if not isinstance(items, list):
             raise ValueError(f"Category '{cat}' must map to a list, got {type(items).__name__}")
@@ -69,7 +70,7 @@ def clean_ign_list(raw_list: List[str]) -> List[str]:
 
 
 def pull_from_google_sheet() -> Dict[str, List[str]]:
-    """Reads Columns P, Q, R, S from Google Sheet 'Guild Auction' tab."""
+    """Reads Columns P, Q, R, S, T from Google Sheet 'Guild Auction' tab."""
     client = sheets_service.get_gspread_client()
     if not client:
         raise RuntimeError("Failed to acquire Google Sheets client")
@@ -83,6 +84,7 @@ def pull_from_google_sheet() -> Dict[str, List[str]]:
     q_raw: List[str] = []
     r_raw: List[str] = []
     s_raw: List[str] = []
+    t_raw: List[str] = []
 
     for row in all_rows[2:]:
         if len(row) > 15 and row[15].strip():
@@ -93,12 +95,15 @@ def pull_from_google_sheet() -> Dict[str, List[str]]:
             r_raw.append(row[17].strip())
         if len(row) > 18 and row[18].strip():
             s_raw.append(row[18].strip())
+        if len(row) > 19 and row[19].strip():
+            t_raw.append(row[19].strip())
 
     priorities = {
         "Card": clean_ign_list(p_raw),
         "Relic": clean_ign_list(q_raw),
         "Gear": clean_ign_list(r_raw),
         "Chest": clean_ign_list(s_raw),
+        "Material": clean_ign_list(t_raw),
     }
 
     return priorities
@@ -142,7 +147,7 @@ def save_to_sqlite(priorities: Dict[str, List[str]]) -> bool:
 
 
 def push_to_google_sheet(priorities: Dict[str, List[str]], dry_run: bool = True) -> bool:
-    """Writes category priorities back into Columns P, Q, R, S of Google Sheet 'Guild Auction' atomically."""
+    """Writes category priorities back into Columns P, Q, R, S, T of Google Sheet 'Guild Auction' atomically."""
     try:
         validate_priorities(priorities)
 
@@ -150,20 +155,24 @@ def push_to_google_sheet(priorities: Dict[str, List[str]], dry_run: bool = True)
         relic_list = priorities.get("Relic", [])
         gear_list = priorities.get("Gear", [])
         chest_list = priorities.get("Chest", [])
+        material_list = priorities.get("Material", [])
 
         # Safety: Atomically overwrite entire range up to 200 rows with blanks padded
         # This completely avoids non-atomic batch_clear which wipes sheet if subsequent write fails
-        total_rows = max(len(card_list), len(relic_list), len(gear_list), len(chest_list) + 2, 200)
+        total_rows = max(
+            max(len(card_list), len(relic_list), len(gear_list), len(chest_list), len(material_list)) + 2,
+            200,
+        )
 
         # Build column cells
-        # Row 1: P1="PRIORITY", Q1="", R1="", S1=""
-        # Row 2: P2="Cards", Q2="Relics", R2="Gear", S2="Chests"
+        # Row 1: P1="PRIORITY", Q1="", R1="", S1="", T1=""
+        # Row 2: P2="Cards", Q2="Relics", R2="Gear", S2="Chests", T2="Materials"
         # Rows 3..total_rows: names or empty string padding
         cell_data = []
         # Header row 1
-        cell_data.append(["PRIORITY", "", "", ""])
+        cell_data.append(["PRIORITY", "", "", "", ""])
         # Header row 2
-        cell_data.append(["Cards", "Relics", "Gear", "Chests"])
+        cell_data.append(["Cards", "Relics", "Gear", "Chests", "Materials"])
 
         def _neutralize(value: str) -> str:
             return ("'" + value if value.startswith(("=", "+", "-", "@", "\t", "\r", "%")) else value)
@@ -173,14 +182,16 @@ def push_to_google_sheet(priorities: Dict[str, List[str]], dry_run: bool = True)
             q_val = relic_list[i] if i < len(relic_list) else ""
             g_val = gear_list[i] if i < len(gear_list) else ""
             s_val = chest_list[i] if i < len(chest_list) else ""
+            t_val = material_list[i] if i < len(material_list) else ""
             cell_data.append([
                 _neutralize(c_val),
                 _neutralize(q_val),
                 _neutralize(g_val),
                 _neutralize(s_val),
+                _neutralize(t_val),
             ])
 
-        range_label = f"P1:S{total_rows}"
+        range_label = f"P1:T{total_rows}"
 
         if dry_run:
             logger.info(f"[DRY-RUN] Validated {len(cell_data)} rows. Would atomically update {range_label} without mutating sheet.")
@@ -196,7 +207,7 @@ def push_to_google_sheet(priorities: Dict[str, List[str]], dry_run: bool = True)
 
         # Preflight header check on target sheet
         try:
-            cur_headers = ws.get_values("P1:S2")
+            cur_headers = ws.get_values("P1:T2")
             logger.info(f"Verified target sheet headers before write: {cur_headers}")
         except Exception as e_hdr:
             logger.warning(f"Could not read pre-write headers (non-fatal): {e_hdr}")

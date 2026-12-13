@@ -166,7 +166,7 @@ def build_my_bids_embed(
         f"📦 **Active Bids**: `{len(bids)} item(s) ({total_units} total units)`\n"
     ]
 
-    cat_icons = {"Card": "🎴", "Gear": "⚔️", "Relic": "🏺", "Chest": "📦"}
+    cat_icons = {"Card": "🎴", "Gear": "⚔️", "Relic": "🏺", "Chest": "📦", "Material": "💎"}
 
     for idx, b in enumerate(bids, start=1):
         item_name = b["display_item"]
@@ -217,6 +217,8 @@ def _prepare_panel_tab_data(
         return build_category_embed("Relic", "🏺", 0x1ABC9C), []
     if tab == "Chest":
         return build_category_embed("Chest", "📦", 0xE91E63), []
+    if tab == "Material":
+        return build_category_embed("Material", "💎", 0x38BDF8), []
     if tab == "My Bids":
         resolved_ign = resolve_interaction_ign(interaction)
         embed, bids = build_my_bids_embed(interaction.user.id, interaction.user.display_name, ign=resolved_ign)
@@ -269,7 +271,7 @@ class AuctionCancelSelect(discord.ui.Select):
             min_values=1,
             max_values=1,
             options=options,
-            row=1
+            row=2
         )
         self.panel_view = panel_view
 
@@ -356,6 +358,7 @@ class AuctionEphemeralPanelView(ResilientView):
         s_gear = discord.ButtonStyle.primary if active_tab == "Gear" else discord.ButtonStyle.secondary
         s_relic = discord.ButtonStyle.primary if active_tab == "Relic" else discord.ButtonStyle.secondary
         s_chest = discord.ButtonStyle.primary if active_tab == "Chest" else discord.ButtonStyle.secondary
+        s_material = discord.ButtonStyle.primary if active_tab == "Material" else discord.ButtonStyle.secondary
         s_my = discord.ButtonStyle.success if active_tab == "My Bids" else discord.ButtonStyle.secondary
 
         btn_card = discord.ui.Button(label="Cards Queue", emoji="🎴", style=s_card, row=0, custom_id="panel_tab_card")
@@ -382,7 +385,13 @@ class AuctionEphemeralPanelView(ResilientView):
         btn_chest.callback = chest_cb
         self.add_item(btn_chest)
 
-        btn_my = discord.ui.Button(label="My Bids", emoji="📋", style=s_my, row=0, custom_id="panel_tab_my_bids")
+        btn_material = discord.ui.Button(label="Materials Queue", emoji="💎", style=s_material, row=0, custom_id="panel_tab_material")
+        async def material_cb(i: discord.Interaction):
+            await self.switch_tab(i, "Material")
+        btn_material.callback = material_cb
+        self.add_item(btn_material)
+
+        btn_my = discord.ui.Button(label="My Bids", emoji="📋", style=s_my, row=1, custom_id="panel_tab_my_bids")
         async def my_cb(i: discord.Interaction):
             await self.switch_tab(i, "My Bids")
         btn_my.callback = my_cb
@@ -399,7 +408,7 @@ class AuctionEphemeralPanelView(ResilientView):
                 label="◀ Prev Bids",
                 style=discord.ButtonStyle.secondary,
                 disabled=(self.bid_page <= 0),
-                row=2,
+                row=3,
                 custom_id="panel_my_bids_prev",
             )
             async def _prev_cb(i: discord.Interaction):
@@ -411,7 +420,7 @@ class AuctionEphemeralPanelView(ResilientView):
                 label="Next Bids ▶",
                 style=discord.ButtonStyle.secondary,
                 disabled=(self.bid_page >= total_pages - 1),
-                row=2,
+                row=3,
                 custom_id="panel_my_bids_next",
             )
             async def _next_cb(i: discord.Interaction):
@@ -509,22 +518,23 @@ class LiveAuctionControlView(ResilientView):
         self._item_value_map = {}
 
         # -----------------------------
-        # Row 0: Category Filter Buttons
+        # Row 0 & Row 1: Category Filter Buttons (max 5 buttons per Discord ActionRow)
         # -----------------------------
         categories = [
-            ("Card", "Cards", "🎴"),
-            ("Gear", "Gears", "⚔️"),
-            ("Relic", "Relics", "🏺"),
-            ("Chest", "Chests", "📦"),
-            ("All", "All", "🌐"),
+            ("Card", "Cards", "🎴", 0),
+            ("Gear", "Gears", "⚔️", 0),
+            ("Relic", "Relics", "🏺", 0),
+            ("Chest", "Chests", "📦", 0),
+            ("Material", "Materials", "💎", 0),
+            ("All", "All", "🌐", 1),
         ]
-        for cat_key, cat_label, cat_emoji in categories:
+        for cat_key, cat_label, cat_emoji, cat_row in categories:
             style = discord.ButtonStyle.primary if self.selected_category == cat_key else discord.ButtonStyle.secondary
             btn = discord.ui.Button(
                 label=cat_label,
                 emoji=cat_emoji,
                 style=style,
-                row=0,
+                row=cat_row,
                 custom_id=f"live_cat_{cat_key.lower()}"
             )
             def _bind_filter(k: str):
@@ -535,7 +545,7 @@ class LiveAuctionControlView(ResilientView):
             self.add_item(btn)
 
         # -----------------------------
-        # Row 1: Item Dropdown Select (Paginated <= 25 options)
+        # Row 2: Item Dropdown Select (Paginated <= 25 options)
         # -----------------------------
         items = database.get_active_auction_items_dropdown(category=self.selected_category)
         page_size = 25
@@ -572,7 +582,14 @@ class LiveAuctionControlView(ResilientView):
                 global_idx = page_start + local_idx
                 full_name = it["item"]
                 cat = it.get("category", "")
-                c_emoji = "🎴" if cat == "Card" else "⚔️" if cat == "Gear" else "🏺" if cat == "Relic" else "📦"
+                c_emoji = (
+                    "🎴" if cat == "Card"
+                    else "⚔️" if cat == "Gear"
+                    else "🏺" if cat == "Relic"
+                    else "📦" if cat == "Chest"
+                    else "💎" if cat == "Material"
+                    else "🏷️"
+                )
                 lbl = full_name[:100]
                 opt_val = (
                     full_name
@@ -602,7 +619,7 @@ class LiveAuctionControlView(ResilientView):
                 options=select_options,
                 min_values=1,
                 max_values=1,
-                row=1,
+                row=2,
                 custom_id="live_item_dropdown"
             )
             async def _select_cb(interaction: discord.Interaction):
@@ -616,13 +633,13 @@ class LiveAuctionControlView(ResilientView):
                 placeholder="No active pending bids in this category",
                 options=[discord.SelectOption(label="No items available", value="none")],
                 disabled=True,
-                row=1,
+                row=2,
                 custom_id="live_item_dropdown_empty"
             )
             self.add_item(dummy_select)
 
         # -----------------------------
-        # Row 2: Action Buttons
+        # Row 3: Action Buttons
         # -----------------------------
         has_active_item = self.selected_item is not None
         has_bidders = False
@@ -635,7 +652,7 @@ class LiveAuctionControlView(ResilientView):
             emoji="🏆",
             style=discord.ButtonStyle.success,
             disabled=not (has_active_item and has_bidders),
-            row=2,
+            row=3,
             custom_id="live_btn_award"
         )
         async def _award_cb(interaction: discord.Interaction):
@@ -648,7 +665,7 @@ class LiveAuctionControlView(ResilientView):
             emoji="⏭️",
             style=discord.ButtonStyle.secondary,
             disabled=not (has_active_item and has_bidders),
-            row=2,
+            row=3,
             custom_id="live_btn_pass"
         )
         async def _pass_cb(interaction: discord.Interaction):
@@ -661,7 +678,7 @@ class LiveAuctionControlView(ResilientView):
             emoji="🏛️",
             style=discord.ButtonStyle.danger,
             disabled=not has_active_item,
-            row=2,
+            row=3,
             custom_id="live_btn_ffa"
         )
         async def _ffa_cb(interaction: discord.Interaction):
@@ -673,7 +690,7 @@ class LiveAuctionControlView(ResilientView):
             label="Refresh",
             emoji="🔄",
             style=discord.ButtonStyle.secondary,
-            row=2,
+            row=3,
             custom_id="live_btn_refresh"
         )
         async def _refresh_cb(interaction: discord.Interaction):
@@ -682,14 +699,14 @@ class LiveAuctionControlView(ResilientView):
         self.add_item(btn_refresh)
 
         # -----------------------------
-        # Row 3: Dropdown Pagination Controls (when > 25 items)
+        # Row 4: Dropdown Pagination Controls (when > 25 items)
         # -----------------------------
         if total_pages > 1:
             btn_prev_page = discord.ui.Button(
                 label="◀ Prev Drops",
                 style=discord.ButtonStyle.secondary,
                 disabled=(self.item_page <= 0),
-                row=3,
+                row=4,
                 custom_id="live_btn_prev_page",
             )
             async def _prev_page_cb(interaction: discord.Interaction):
@@ -701,7 +718,7 @@ class LiveAuctionControlView(ResilientView):
                 label=f"Page {self.item_page + 1}/{total_pages} ({total_items} items)",
                 style=discord.ButtonStyle.secondary,
                 disabled=True,
-                row=3,
+                row=4,
                 custom_id="live_btn_page_info",
             )
             self.add_item(btn_page_info)
@@ -710,7 +727,7 @@ class LiveAuctionControlView(ResilientView):
                 label="Next Drops ▶",
                 style=discord.ButtonStyle.secondary,
                 disabled=(self.item_page >= total_pages - 1),
-                row=3,
+                row=4,
                 custom_id="live_btn_next_page",
             )
             async def _next_page_cb(interaction: discord.Interaction):
@@ -1371,7 +1388,7 @@ class GuildAuction(commands.Cog):
         embed = discord.Embed(
             title="LUNARIS GUILD AUCTION REQUESTS",
             description=(
-                f"Use the **Guild Auction Website** to view live **Cards**, **Gear**, **Relics**, and **Chests** queues, submit bids, and manage or cancel your active requests:\n"
+                f"Use the **Guild Auction Website** to view live **Cards**, **Gear**, **Relics**, **Chests**, and **Materials** queues, submit bids, and manage or cancel your active requests:\n"
                 f"**{auction_url}**\n\n"
                 "### Discord Fallback Template\n"
                 "Prefer posting here? Follow the strict 3-line template below (**do not write your IGN** — it is mapped automatically from your Discord account):\n"
@@ -1390,10 +1407,14 @@ class GuildAuction(commands.Cog):
                 "Qty: 1\n\n"
                 "Category: Chest\n"
                 "Item: Ymir's Radiant Orange Chest\n"
+                "Qty: 1\n\n"
+                "Category: Material\n"
+                "Item: Ymir Crystal\n"
                 "Qty: 1\n"
                 "```\n"
                 "### Rules & Guidelines\n"
-                "• **Allowed Categories**: `Gear`, `Card`, `Relic`, `Chest` *(All other items are Free-For-All and will not be recorded)*\n"
+                "• **Allowed Categories**: `Gear`, `Card`, `Relic`, `Chest`, `Material` *(All other items are Free-For-All and will not be recorded)*\n"
+                "• **Chests & Materials**: Flat (tier-less) — Chests: `Ymir's Radiant Orange Chest`, `Ymir's Amethyst Chest`; Materials: `Ymir Crystal`\n"
                 "• **Relics Require Tier**: Must specify tier (e.g. `Luminous Aegis: Divine`, `Blade of Ruin: Divine`, `Eternal Strings: Sage`)\n"
                 "• **Ymir Relics**: `Ymir's Crown`, `Ymir's Wings`, `Ymir's Emblem`, and `Ymir's Pendant` accept only the `PHY` or `Magic` tier (e.g. `Ymir's Pendant: PHY`)\n"
                 "• **Quantity**: Whole number between `1` and `10` per Discord block (`1`–`5` per website submission).\n"
@@ -2224,8 +2245,8 @@ class GuildAuction(commands.Cog):
             except Exception as e:
                 logger.debug(f"Could not check DB tab for ghost bids: {e}")
 
-        # Ingest Category-Scoped Stealth Priority Lists from Columns P (Cards), Q (Relics), R (Gear), S (Chests)
-        sheet_prio: Dict[str, List[str]] = {"Card": [], "Relic": [], "Gear": [], "Chest": []}
+        # Ingest Category-Scoped Stealth Priority Lists from Columns P (Cards), Q (Relics), R (Gear), S (Chests), T (Materials)
+        sheet_prio: Dict[str, List[str]] = {"Card": [], "Relic": [], "Gear": [], "Chest": [], "Material": []}
         for row in all_values[1:]:  # skip header row 1
             # Column P (index 15) -> Cards
             if len(row) > 15 and row[15].strip():
@@ -2251,13 +2272,20 @@ class GuildAuction(commands.Cog):
                 if val.lower() not in ("chests", "chest", "priority", "ign", "name") and val not in sheet_prio["Chest"]:
                     sheet_prio["Chest"].append(val)
 
+            # Column T (index 19) -> Materials
+            if len(row) > 19 and row[19].strip():
+                val = row[19].strip()
+                if val.lower() not in ("materials", "material", "priority", "ign", "name") and val not in sheet_prio["Material"]:
+                    sheet_prio["Material"].append(val)
+
         current_category_priorities = database.get_auction_category_priorities()
         if sheet_prio != current_category_priorities:
             database.set_auction_category_priorities(sheet_prio)
             changes_detected = True
             logger.info(
                 f"Stealth category priorities updated from Google Sheet: "
-                f"Cards={sheet_prio['Card']}, Relics={sheet_prio['Relic']}, Gear={sheet_prio['Gear']}, Chest={sheet_prio['Chest']}"
+                f"Cards={sheet_prio['Card']}, Relics={sheet_prio['Relic']}, Gear={sheet_prio['Gear']}, "
+                f"Chest={sheet_prio['Chest']}, Material={sheet_prio['Material']}"
             )
 
         # Merge caller's unsynced snapshot with any rows newly dirtied during reverse-sync / rotation / ghost flush

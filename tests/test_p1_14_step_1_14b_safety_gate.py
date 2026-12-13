@@ -432,18 +432,19 @@ def test_sync_auction_priorities_header_preservation_and_trailing_stale_cleared(
         "Card": ["PilotA"],
         "Relic": ["RelicB"],
         "Gear": ["GearC"],
-        "Chest": ["ChestD"]
+        "Chest": ["ChestD"],
+        "Material": ["MatE"]
     }
 
-    # Expected 200-row payload (4 columns: P/Cards, Q/Relics, R/Gear, S/Chests)
+    # Expected 200-row payload (5 columns: P/Cards, Q/Relics, R/Gear, S/Chests, T/Materials)
     expected_payload = [
-        ["PRIORITY", "", "", ""],
-        ["Cards", "Relics", "Gear", "Chests"],
-        ["PilotA", "RelicB", "GearC", "ChestD"]
-    ] + [["", "", "", ""]] * 197
+        ["PRIORITY", "", "", "", ""],
+        ["Cards", "Relics", "Gear", "Chests", "Materials"],
+        ["PilotA", "RelicB", "GearC", "ChestD", "MatE"]
+    ] + [["", "", "", "", ""]] * 197
 
     mock_ws.get_values.side_effect = [
-        [["PRIORITY", "", "", ""], ["Cards", "Relics", "Gear", "Chests"]], # pre-write headers
+        [["PRIORITY", "", "", "", ""], ["Cards", "Relics", "Gear", "Chests", "Materials"]], # pre-write headers
         expected_payload # post-write readback of all 200 rows
     ]
 
@@ -452,7 +453,7 @@ def test_sync_auction_priorities_header_preservation_and_trailing_stale_cleared(
 
     assert success is True
     # Verify single-call atomic update was called with all 200 rows
-    mock_ws.update.assert_called_once_with("P1:S200", expected_payload, value_input_option="RAW")
+    mock_ws.update.assert_called_once_with("P1:T200", expected_payload, value_input_option="RAW")
 
 
 def test_sync_auction_priorities_readback_verification_failure():
@@ -469,14 +470,15 @@ def test_sync_auction_priorities_readback_verification_failure():
         "Card": ["Alice", "Bob"],
         "Relic": ["Charlie"],
         "Gear": ["David"],
-        "Chest": []
+        "Chest": [],
+        "Material": []
     }
 
     # Remote sheet returns conflicting data upon readback (e.g. concurrent officer manual edit)
     conflicting_readback = [
-        ["PRIORITY", "", "", ""],
-        ["Cards", "Relics", "Gear", "Chests"],
-        ["Eve", "Charlie", "David", ""] # Alice was overwritten by Eve
+        ["PRIORITY", "", "", "", ""],
+        ["Cards", "Relics", "Gear", "Chests", "Materials"],
+        ["Eve", "Charlie", "David", "", ""] # Alice was overwritten by Eve
     ]
     mock_ws.get_values.return_value = conflicting_readback
 
@@ -500,7 +502,8 @@ def test_sync_auction_priorities_timeout_reconciliation_success():
         "Card": ["Alice", "Bob"],
         "Relic": ["Charlie"],
         "Gear": ["David"],
-        "Chest": []
+        "Chest": [],
+        "Material": []
     }
 
     # Simulate timeout on ws.update
@@ -508,10 +511,10 @@ def test_sync_auction_priorities_timeout_reconciliation_success():
 
     # Readback reconciliation returns expected values
     expected_readback = [
-        ["PRIORITY", "", "", ""],
-        ["Cards", "Relics", "Gear", "Chests"],
-        ["Alice", "Charlie", "David", ""],
-        ["Bob", "", "", ""]
+        ["PRIORITY", "", "", "", ""],
+        ["Cards", "Relics", "Gear", "Chests", "Materials"],
+        ["Alice", "Charlie", "David", "", ""],
+        ["Bob", "", "", "", ""]
     ]
     mock_ws.get_values.return_value = expected_readback
 

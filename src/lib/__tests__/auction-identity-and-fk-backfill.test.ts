@@ -300,5 +300,64 @@ describe("Auction Identity Backfill & Foreign Key Integrity", () => {
       expect(json.success).toBe(true);
       expect(insertedRows[0].canonical_item).toBe("Ymir's Wings: PHY");
     });
+
+    it("accepts and canonicalizes Ymir's Amethyst Chest under Chest and rejects ambiguous chest names", async () => {
+      mockValidateServerSession.mockResolvedValue(session);
+      let insertedRows: any[] = [];
+      mockFrom.mockImplementation((table: string) =>
+        table === "auction_requests"
+          ? {
+              insert: vi.fn().mockImplementation((rows: any[]) => {
+                insertedRows = rows;
+                return Promise.resolve({ error: null });
+              })
+            }
+          : {}
+      );
+
+      const okRes = await postRequest("Chest", "Ymir's Amethyst Chest: Omniverse");
+      const okJson = await okRes.json();
+      expect(okRes.status).toBe(200);
+      expect(okJson.success).toBe(true);
+      expect(insertedRows[0].canonical_item).toBe("Ymir's Amethyst Chest");
+
+      const badRes = await postRequest("Chest", "Ymir's Chest");
+      const badJson = await badRes.json();
+      expect(badRes.status).toBe(400);
+      expect(String(badJson.error)).toContain("Ymir's Amethyst Chest");
+    });
+
+    it("accepts Ymir Crystal under Material and rejects Material filed under Relic", async () => {
+      mockValidateServerSession.mockResolvedValue(session);
+      let insertedRows: any[] = [];
+      mockFrom.mockImplementation((table: string) =>
+        table === "auction_requests"
+          ? {
+              insert: vi.fn().mockImplementation((rows: any[]) => {
+                insertedRows = rows;
+                return Promise.resolve({ error: null });
+              })
+            }
+          : {}
+      );
+
+      const okRes = await postRequest("Material", "ymir's crystal");
+      const okJson = await okRes.json();
+      expect(okRes.status).toBe(200);
+      expect(okJson.success).toBe(true);
+      expect(insertedRows[0].category).toBe("Material");
+      expect(insertedRows[0].canonical_item).toBe("Ymir Crystal");
+
+      const wrongCatRes = await postRequest("Relic", "Ymir Crystal");
+      const wrongCatJson = await wrongCatRes.json();
+      expect(wrongCatRes.status).toBe(400);
+      expect(String(wrongCatJson.error)).toContain("Material item");
+
+      // Harmony Crystal (Relic) must not collide with Ymir Crystal (Material)
+      const harmonyRes = await postRequest("Relic", "Harmony Crystal: Sage");
+      const harmonyJson = await harmonyRes.json();
+      expect(harmonyRes.status).toBe(200);
+      expect(harmonyJson.success).toBe(true);
+    });
   });
 });

@@ -166,10 +166,15 @@ def test_category_validation():
         assert res.is_valid
         assert res.items[0].category in ("Gear", "Card", "Relic")
 
-    # Invalid category (e.g. Material from chat example)
+    # Invalid category (e.g. Consumable)
+    res_bad_cat = parse_auction_post("Category: Consumable\nItem: Blue Potion\nQty: 4")
+    assert not res_bad_cat.is_valid
+    assert "Invalid category 'Consumable'" in res_bad_cat.error_message
+
+    # Invalid Material item (non-Ymir Crystal)
     res_mat = parse_auction_post("Category: Material\nItem: Blue Page\nQty: 4")
     assert not res_mat.is_valid
-    assert "Invalid category 'Material'" in res_mat.error_message
+    assert "Invalid Material item 'Blue Page'" in res_mat.error_message
 
 
 def test_formula_injection_and_mentions():
@@ -774,6 +779,105 @@ def test_ymir_double_tier_is_rejected():
         res = parse_auction_post(text)
         assert not res.is_valid, text
         assert "specifies two tiers" in res.error_message, text
+
+
+def test_amethyst_chest_flat_aliases_and_autodetect():
+    from services.auction_parser import canonicalize_item_name, normalize_item_category
+
+    assert normalize_item_category(None, "Ymir's Amethyst Chest") == "Chest"
+    assert canonicalize_item_name("amethyst chest", "Chest") == "Ymir's Amethyst Chest"
+    assert canonicalize_item_name("ymir amethyst chest", "Chest") == "Ymir's Amethyst Chest"
+    assert canonicalize_item_name("Ymir’s Amethyst Chest", "Chest") == "Ymir's Amethyst Chest"
+
+    for text in (
+        "Category: Chest\nItem: Ymir's Amethyst Chest\nQty: 1",
+        "Category: Chest\nItem: Ymir's Amethyst Chest: Omniverse\nQty: 2",
+        "Category: Relic\nItem: Ymir's Amethyst Chest: Omniverse\nQty: 2",
+        "Item: Ymir’s Amethyst Chest\nQty: 1",
+    ):
+        res = parse_auction_post(text)
+        assert res.is_valid, text
+        assert res.items[0].category == "Chest"
+        assert res.items[0].item == "Ymir's Amethyst Chest"
+        assert res.items[0].canonical_item == "Ymir's Amethyst Chest"
+
+    # Ambiguous chest name must be rejected rather than defaulting to Radiant Orange Chest.
+    res_ambig = parse_auction_post("Category: Chest\nItem: Ymir's Chest\nQty: 1")
+    assert not res_ambig.is_valid
+    assert "Ymir's Radiant Orange Chest" in res_ambig.error_message
+    assert "Ymir's Amethyst Chest" in res_ambig.error_message
+
+
+def test_material_category_ymir_crystal_and_no_harmony_collision():
+    from services.auction_parser import canonicalize_item_name, normalize_item_category
+
+    # Material is a first-class category (singular + plural)
+    assert ALLOWED_CATEGORIES.get("material") == "Material"
+    assert ALLOWED_CATEGORIES.get("materials") == "Material"
+    assert normalize_item_category("materials", "irrelevant") == "Material"
+    assert normalize_item_category(None, "Ymir Crystal") == "Material"
+    assert canonicalize_item_name("ymir's crystal", "Material") == "Ymir Crystal"
+    assert canonicalize_item_name("Ymir’s Crystal", "Material") == "Ymir Crystal"
+
+    for text in (
+        "Category: Material\nItem: Ymir Crystal\nQty: 3",
+        "Category: Materials\nItem: Ymir Crystal: Omniverse\nQty: 2",
+        "Category: Relic\nItem: Ymir's Crystal\nQty: 1",
+        "Item: Ymir Crystal\nQty: 1",
+    ):
+        res = parse_auction_post(text)
+        assert res.is_valid, text
+        assert res.items[0].category == "Material"
+        assert res.items[0].item == "Ymir Crystal"
+        assert res.items[0].canonical_item == "Ymir Crystal"
+
+    # Unknown material items must be rejected strictly.
+    res_bad = parse_auction_post("Category: Material\nItem: Random Ore\nQty: 1")
+    assert not res_bad.is_valid
+    assert "Ymir Crystal" in res_bad.error_message
+
+    # Regression: Relic 'Harmony Crystal: Sage' must NEVER collide with Material 'Ymir Crystal'.
+    assert normalize_item_category("Relic", "Harmony Crystal: Sage") == "Relic"
+    res_harmony = parse_auction_post("Category: Relic\nItem: Harmony Crystal: Sage\nQty: 1")
+    assert res_harmony.is_valid
+    assert res_harmony.items[0].category == "Relic"
+    assert res_harmony.items[0].canonical_item == "Harmony Crystal: Sage"
+
+
+def test_discord_auction_views_respect_5_button_row_limit():
+    import asyncio
+    from unittest.mock import patch
+    from cogs.guild_auction import AuctionEphemeralPanelView, LiveAuctionControlView
+
+    async def _check():
+        # 1. Ephemeral panel with paginated My Bids (exercises rows 0..3)
+        panel = AuctionEphemeralPanelView(user_id=12345, cog=None, active_tab="Material")
+        dummy_bids = [
+            {"display_item": f"Item {i}", "qty": 1, "message_id": 1000 + i, "created_at": "2026-12-14", "_queue_pos": 1, "_queue_total": 1}
+            for i in range(30)
+        ]
+        panel.attach_my_bids_controls(dummy_bids)
+        row_counts = {}
+        for child in panel.children:
+            assert 0 <= child.row <= 4, f"Invalid row {child.row}"
+            row_counts[child.row] = row_counts.get(child.row, 0) + 1
+        assert all(cnt <= 5 for cnt in row_counts.values()), f"Row overflow in panel: {row_counts}"
+
+        # 2. LiveAuctionControlView with paginated items (exercises rows 0..4)
+        dummy_items = [
+            {"item": f"Drop {i}", "category": "Material", "total_units": 1, "bidder_count": 1}
+            for i in range(30)
+        ]
+        with patch("cogs.guild_auction.database.get_active_auction_items_dropdown", return_value=dummy_items), \
+             patch("cogs.guild_auction.database.get_item_bidders_live_queue", return_value=[{"ign": "Tester"}]):
+            live_view = LiveAuctionControlView(event_name="Test Event", cog=None, selected_category="Material")
+        live_rows = {}
+        for child in live_view.children:
+            assert 0 <= child.row <= 4, f"Invalid row {child.row}"
+            live_rows[child.row] = live_rows.get(child.row, 0) + 1
+        assert all(cnt <= 5 for cnt in live_rows.values()), f"Row overflow in live_view: {live_rows}"
+
+    asyncio.run(_check())
 
 
 if __name__ == "__main__":
