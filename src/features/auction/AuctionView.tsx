@@ -1924,8 +1924,13 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
               </p>
 
               {passTarget.bidder.priorityRank ? (
-                <label className="flex items-start gap-2.5 rounded border border-amber-500/30 bg-amber-950/20 p-3 cursor-pointer">
+                <label
+                  htmlFor="pass-remove-from-priority"
+                  className="flex items-start gap-2.5 rounded border border-amber-500/30 bg-amber-950/20 p-3 cursor-pointer"
+                >
                   <input
+                    id="pass-remove-from-priority"
+                    name="passRemoveFromPriority"
                     type="checkbox"
                     checked={removeFromPriorityOnPass}
                     onChange={(e) => setRemoveFromPriorityOnPass(e.target.checked)}
