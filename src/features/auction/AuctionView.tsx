@@ -385,7 +385,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
   const [isSavingPriority, setIsSavingPriority] = useState(false);
   const [priorityError, setPriorityError] = useState<string | null>(null);
 
-  // Award Loot Pipeline States
+  // Award, Pass, and Cancel Loot Pipeline States
   const [awardTarget, setAwardTarget] = useState<{
     itemName: string;
     category: "Card" | "Gear" | "Relic" | "Chest" | "Material";
@@ -395,13 +395,36 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
   const [removeFromPriorityOnAward, setRemoveFromPriorityOnAward] = useState(true);
   const [isAwarding, setIsAwarding] = useState(false);
 
+  const [passTarget, setPassTarget] = useState<{
+    itemName: string;
+    category: "Card" | "Gear" | "Relic" | "Chest" | "Material";
+    bidder: LiveAuctionBidder;
+    rank: number;
+  } | null>(null);
+  const [removeFromPriorityOnPass, setRemoveFromPriorityOnPass] = useState(true);
+  const [isPassing, setIsPassing] = useState(false);
+  const [passError, setPassError] = useState<string | null>(null);
+
+  const [cancelTarget, setCancelTarget] = useState<{
+    itemName: string;
+    category: "Card" | "Gear" | "Relic" | "Chest" | "Material";
+    bidder: LiveAuctionBidder;
+    rank: number;
+  } | null>(null);
+  const [cancelAllUnits, setCancelAllUnits] = useState(true);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
   useEffect(() => {
-    if (!awardTarget || typeof document === "undefined") return;
+    const anyModalOpen = Boolean(awardTarget || passTarget || cancelTarget);
+    if (!anyModalOpen || typeof document === "undefined") return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isAwarding) {
-        setAwardTarget(null);
+      if (e.key === "Escape") {
+        if (awardTarget && !isAwarding) setAwardTarget(null);
+        if (passTarget && !isPassing) setPassTarget(null);
+        if (cancelTarget && !isCancelling) setCancelTarget(null);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -409,12 +432,14 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [awardTarget, isAwarding]);
+  }, [awardTarget, isAwarding, passTarget, isPassing, cancelTarget, isCancelling]);
   const [awardError, setAwardError] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<{
+    action?: "award" | "pass" | "cancel";
     ign: string;
     itemName: string;
     remainingUnits?: number;
+    count?: number;
     nextBidderIgn?: string;
   } | null>(null);
 
@@ -616,6 +641,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
       const remainingUnits = resData.awarded?.remainingCount ?? 0;
 
       setSuccessToast({
+        action: "award",
         ign: awardedIgn,
         itemName: awardedItem,
         remainingUnits,
@@ -635,6 +661,106 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
       setAwardError(err?.message || "Failed to award loot");
     } finally {
       setIsAwarding(false);
+    }
+  };
+
+  const handleConfirmPass = async () => {
+    if (!passTarget) return;
+    setIsPassing(true);
+    setPassError(null);
+
+    try {
+      const res = await fetch("/api/auction/pass", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          itemName: passTarget.itemName,
+          ign: passTarget.bidder.ign,
+          category: passTarget.category,
+          requestId: passTarget.bidder.requestId,
+          removeFromPriority: Boolean(passTarget.bidder.priorityRank && removeFromPriorityOnPass)
+        })
+      });
+
+      if (res.status === 409) {
+        setPassError("This auction request was already processed or cancelled by another user.");
+        await fetchAuctionQueue(true);
+        return;
+      }
+
+      const resData = await res.json();
+      if (!res.ok || !resData.success) {
+        throw new Error(resData.error || "Failed to pass/skip bidder");
+      }
+
+      setSuccessToast({
+        action: "pass",
+        ign: passTarget.bidder.ign,
+        itemName: passTarget.itemName,
+        count: resData.passed?.rotatedCount ?? passTarget.bidder.qty
+      });
+
+      setPassTarget(null);
+      await fetchAuctionQueue(true);
+
+      setTimeout(() => {
+        setSuccessToast(null);
+      }, 7000);
+    } catch (err: any) {
+      console.error("Pass error:", err);
+      setPassError(err?.message || "Failed to pass/skip bidder");
+    } finally {
+      setIsPassing(false);
+    }
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!cancelTarget) return;
+    setIsCancelling(true);
+    setCancelError(null);
+
+    try {
+      const res = await fetch("/api/auction/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          itemName: cancelTarget.itemName,
+          ign: cancelTarget.bidder.ign,
+          category: cancelTarget.category,
+          requestId: cancelTarget.bidder.requestId,
+          cancelAll: cancelTarget.bidder.qty > 1 ? cancelAllUnits : true
+        })
+      });
+
+      if (res.status === 409) {
+        setCancelError("This auction request was already processed or cancelled by another user.");
+        await fetchAuctionQueue(true);
+        return;
+      }
+
+      const resData = await res.json();
+      if (!res.ok || !resData.success) {
+        throw new Error(resData.error || "Failed to cancel bid");
+      }
+
+      setSuccessToast({
+        action: "cancel",
+        ign: cancelTarget.bidder.ign,
+        itemName: cancelTarget.itemName,
+        count: resData.cancelled?.cancelledCount ?? 1
+      });
+
+      setCancelTarget(null);
+      await fetchAuctionQueue(true);
+
+      setTimeout(() => {
+        setSuccessToast(null);
+      }, 7000);
+    } catch (err: any) {
+      console.error("Cancel error:", err);
+      setCancelError(err?.message || "Failed to cancel bid");
+    } finally {
+      setIsCancelling(false);
     }
   };
 
@@ -1477,8 +1603,8 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                               ) : null}
                             </div>
 
-                            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-                              <span className="font-mono text-[11px] sm:text-xs font-semibold text-slate-400 whitespace-nowrap">
+                            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                              <span className="font-mono text-[11px] sm:text-xs font-semibold text-slate-400 whitespace-nowrap mr-0.5">
                                 {bidder.qty > 1 ? `${bidder.qty}u` : "1u"}
                               </span>
 
@@ -1496,14 +1622,52 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                                   });
                                 }}
                                 className={cx(
-                                  "inline-flex items-center rounded px-1.5 sm:px-2.5 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-semibold transition-all active:scale-95 whitespace-nowrap",
+                                  "inline-flex items-center rounded px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-semibold transition-all active:scale-95 whitespace-nowrap cursor-pointer",
                                   idx === 0
                                     ? "border border-emerald-500/60 bg-emerald-500/20 text-emerald-300 hover:border-emerald-400 hover:bg-emerald-500/30 shadow-[0_0_8px_rgba(16,185,129,0.2)]"
                                     : "border border-slate-700 bg-slate-800/80 text-slate-300 hover:border-emerald-500/50 hover:bg-emerald-500/15 hover:text-emerald-300"
                                 )}
                                 title={`Award 1 unit of ${item.itemName} to ${bidder.ign} and rotate remaining to bottom`}
                               >
-                                <span>Award 1u</span>
+                                <span>Award</span>
+                              </button>
+
+                              {/* Pass / Skip Button */}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRemoveFromPriorityOnPass(true);
+                                  setPassError(null);
+                                  setPassTarget({
+                                    itemName: item.itemName,
+                                    category: item.category,
+                                    bidder,
+                                    rank: idx + 1
+                                  });
+                                }}
+                                className="inline-flex items-center rounded border border-amber-500/40 bg-amber-500/10 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-semibold text-amber-300 transition-all hover:border-amber-400 hover:bg-amber-500/20 active:scale-95 whitespace-nowrap cursor-pointer"
+                                title={`Skip ${bidder.ign} and rotate all ${bidder.qty} pending unit(s) to bottom without awarding`}
+                              >
+                                <span>Pass</span>
+                              </button>
+
+                              {/* Cancel Bid Button */}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCancelAllUnits(true);
+                                  setCancelError(null);
+                                  setCancelTarget({
+                                    itemName: item.itemName,
+                                    category: item.category,
+                                    bidder,
+                                    rank: idx + 1
+                                  });
+                                }}
+                                className="inline-flex items-center rounded border border-rose-500/40 bg-rose-500/10 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-semibold text-rose-300 transition-all hover:border-rose-400 hover:bg-rose-500/20 active:scale-95 whitespace-nowrap cursor-pointer"
+                                title={`Cancel ${bidder.ign}'s pending bid for ${item.itemName}`}
+                              >
+                                <span>Cancel</span>
                               </button>
                             </div>
                           </div>
@@ -1712,6 +1876,219 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
         </div>
       ) : null}
 
+      {/* Pass / Skip Confirmation Modal */}
+      {passTarget ? (
+        <div style={{ margin: 0 }} className="fixed inset-0 z-[100] m-0 flex items-center justify-center bg-black/85 p-4">
+          <div className="relative w-full max-w-lg border border-amber-500/40 bg-slate-950 p-6 shadow-[0_0_50px_rgba(0,0,0,0.9)] animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-start justify-between border-b border-slate-800 pb-4">
+              <div>
+                <span className="inline-block rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                  Pass / Skip Bidder
+                </span>
+                <h3 className="mt-2 font-serif text-xl font-bold text-slate-100">
+                  Skip {passTarget.bidder.ign} to Bottom?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isPassing) {
+                    setPassTarget(null);
+                    setPassError(null);
+                  }
+                }}
+                className="text-slate-400 hover:text-slate-200"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="my-4 space-y-3 text-xs text-slate-300">
+              <div className="rounded border border-slate-800 bg-slate-900/60 p-3 space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Item</span>
+                  <span className="font-semibold text-white">{passTarget.itemName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Bidder</span>
+                  <span className="font-semibold text-amber-300">{passTarget.bidder.ign} (Rank #{passTarget.rank})</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Pending Units</span>
+                  <span className="font-mono font-semibold text-white">{passTarget.bidder.qty} unit(s) (0 awarded)</span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                All <strong className="text-slate-200">{passTarget.bidder.qty} pending unit(s)</strong> will be rotated to the bottom of the queue without awarding any unit. Their quantity remains unchanged.
+              </p>
+
+              {passTarget.bidder.priorityRank ? (
+                <label className="flex items-start gap-2.5 rounded border border-amber-500/30 bg-amber-950/20 p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={removeFromPriorityOnPass}
+                    onChange={(e) => setRemoveFromPriorityOnPass(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-amber-500/60 bg-slate-900 accent-amber-500"
+                  />
+                  <span className="text-[11px] text-amber-200">
+                    Remove <strong>{passTarget.bidder.ign}</strong> from <strong>{passTarget.category} Priority</strong> (Rank #{passTarget.bidder.priorityRank}) so they move below non-priority bidders.
+                  </span>
+                </label>
+              ) : null}
+
+              {passError ? (
+                <div className="rounded border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+                  {passError}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setPassTarget(null);
+                  setPassError(null);
+                }}
+                disabled={isPassing}
+                className="rounded border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 hover:text-slate-100 disabled:opacity-40"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPass}
+                disabled={isPassing}
+                className="inline-flex items-center gap-2 rounded border border-amber-500 bg-amber-600 px-4 py-2 text-xs font-bold text-slate-950 shadow-[0_0_15px_rgba(245,158,11,0.3)] transition-all hover:bg-amber-500 disabled:opacity-50"
+              >
+                {isPassing ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <span>Rotating to Bottom...</span>
+                  </>
+                ) : (
+                  <span>Confirm Pass & Skip to Bottom</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Officer Cancel Bid Confirmation Modal */}
+      {cancelTarget ? (
+        <div style={{ margin: 0 }} className="fixed inset-0 z-[100] m-0 flex items-center justify-center bg-black/85 p-4">
+          <div className="relative w-full max-w-lg border border-rose-500/40 bg-slate-950 p-6 shadow-[0_0_50px_rgba(0,0,0,0.9)] animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-start justify-between border-b border-slate-800 pb-4">
+              <div>
+                <span className="inline-block rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-300">
+                  Officer Cancel Bid
+                </span>
+                <h3 className="mt-2 font-serif text-xl font-bold text-slate-100">
+                  Cancel {cancelTarget.bidder.ign}&apos;s Bid?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isCancelling) {
+                    setCancelTarget(null);
+                    setCancelError(null);
+                  }
+                }}
+                className="text-slate-400 hover:text-slate-200"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="my-4 space-y-3 text-xs text-slate-300">
+              <div className="rounded border border-slate-800 bg-slate-900/60 p-3 space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Item</span>
+                  <span className="font-semibold text-white">{cancelTarget.itemName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Bidder</span>
+                  <span className="font-semibold text-rose-300">{cancelTarget.bidder.ign} (Rank #{cancelTarget.rank})</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Pending Units</span>
+                  <span className="font-mono font-semibold text-white">{cancelTarget.bidder.qty} unit(s)</span>
+                </div>
+              </div>
+
+              {cancelTarget.bidder.qty > 1 ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCancelAllUnits(true)}
+                    className={cx(
+                      "rounded border px-3 py-2 text-xs font-semibold transition cursor-pointer",
+                      cancelAllUnits
+                        ? "border-rose-500 bg-rose-500/20 text-rose-200"
+                        : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+                    )}
+                  >
+                    Cancel All {cancelTarget.bidder.qty} Units
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCancelAllUnits(false)}
+                    className={cx(
+                      "rounded border px-3 py-2 text-xs font-semibold transition cursor-pointer",
+                      !cancelAllUnits
+                        ? "border-rose-500 bg-rose-500/20 text-rose-200"
+                        : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+                    )}
+                  >
+                    Cancel 1 Unit Only
+                  </button>
+                </div>
+              ) : null}
+
+              {cancelError ? (
+                <div className="rounded border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+                  {cancelError}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setCancelTarget(null);
+                  setCancelError(null);
+                }}
+                disabled={isCancelling}
+                className="rounded border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 hover:text-slate-100 disabled:opacity-40"
+              >
+                Keep Bid
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCancel}
+                disabled={isCancelling}
+                className="inline-flex items-center gap-2 rounded border border-rose-500 bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-[0_0_15px_rgba(244,63,94,0.3)] transition-all hover:bg-rose-500 disabled:opacity-50"
+              >
+                {isCancelling ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <span>Cancelling...</span>
+                  </>
+                ) : (
+                  <span>
+                    Confirm Cancel ({cancelTarget.bidder.qty > 1 && cancelAllUnits ? `All ${cancelTarget.bidder.qty}u` : "1u"})
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* Floating Success Notification */}
       {successToast ? (
         <div className="fixed bottom-6 right-6 z-50 max-w-md border border-emerald-500/60 bg-slate-950/95 p-4 shadow-[0_0_25px_rgba(16,185,129,0.25)] backdrop-blur-md animate-in slide-in-from-bottom-5 duration-200">
@@ -1721,11 +2098,30 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
             </div>
             <div className="flex-1">
               <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                1 Unit Awarded & Synced!
+                {successToast.action === "pass"
+                  ? "Bidder Skipped & Rotated to Bottom!"
+                  : successToast.action === "cancel"
+                    ? "Auction Bid Cancelled!"
+                    : "1 Unit Awarded & Synced!"}
               </h4>
               <p className="mt-1 text-xs text-slate-200">
-                1 unit of <strong className="text-white">{successToast.itemName}</strong> awarded to{" "}
-                <strong className="text-emerald-300">{successToast.ign}</strong>.
+                {successToast.action === "pass" ? (
+                  <>
+                    <strong className="text-amber-300">{successToast.ign}</strong> passed on{" "}
+                    <strong className="text-white">{successToast.itemName}</strong> ({successToast.count || 1} unit(s) moved to bottom).
+                  </>
+                ) : successToast.action === "cancel" ? (
+                  <>
+                    Cancelled <strong className="text-white">{successToast.count || 1} unit(s)</strong> of{" "}
+                    <strong className="text-white">{successToast.itemName}</strong> for{" "}
+                    <strong className="text-rose-300">{successToast.ign}</strong>.
+                  </>
+                ) : (
+                  <>
+                    1 unit of <strong className="text-white">{successToast.itemName}</strong> awarded to{" "}
+                    <strong className="text-emerald-300">{successToast.ign}</strong>.
+                  </>
+                )}
               </p>
               {successToast.remainingUnits && successToast.remainingUnits > 0 ? (
                 <p className="mt-1 text-[11px] text-amber-300">

@@ -673,10 +673,23 @@ class LiveAuctionControlView(ResilientView):
         btn_pass.callback = _pass_cb
         self.add_item(btn_pass)
 
+        btn_cancel = discord.ui.Button(
+            label="Cancel Bid",
+            emoji="🗑️",
+            style=discord.ButtonStyle.danger,
+            disabled=not (has_active_item and has_bidders),
+            row=3,
+            custom_id="live_btn_cancel"
+        )
+        async def _cancel_cb(interaction: discord.Interaction):
+            await self.cancel_callback(interaction)
+        btn_cancel.callback = _cancel_cb
+        self.add_item(btn_cancel)
+
         btn_ffa = discord.ui.Button(
             label="FFA / Vault",
             emoji="🏛️",
-            style=discord.ButtonStyle.danger,
+            style=discord.ButtonStyle.secondary,
             disabled=not has_active_item,
             row=3,
             custom_id="live_btn_ffa"
@@ -954,11 +967,44 @@ class LiveAuctionControlView(ResilientView):
             return
 
         top_bidder = queue[0]
-        database.pass_auction_unit_direct(top_bidder["request_id"])
+        passed = database.pass_auction_unit_direct(top_bidder["request_id"])
+        rotated_units = (passed or {}).get("rotated_units") or ([passed] if passed else [])
 
         self._rebuild_components()
         embed = self.build_live_session_embed()
         await interaction.response.edit_message(embed=embed, view=self)
+
+        if rotated_units:
+            asyncio.get_running_loop().run_in_executor(
+                None, _safe_supabase_auction_action, "sync_requests", rotated_units
+            )
+
+        if self.cog:
+            asyncio.create_task(self.cog.sync_to_sheets())
+
+    async def cancel_callback(self, interaction: discord.Interaction):
+        if not self.selected_item:
+            await interaction.response.send_message("❌ No item currently selected.", ephemeral=True)
+            return
+
+        queue = database.get_item_bidders_live_queue(self.selected_item)
+        if not queue:
+            await interaction.response.send_message(f"❌ No pending bidders in queue for **{self.selected_item}**.", ephemeral=True)
+            return
+
+        top_bidder = queue[0]
+        cancelled_units = database.cancel_auction_bid_direct(top_bidder["request_id"])
+
+        self._rebuild_components()
+        embed = self.build_live_session_embed()
+        await interaction.response.edit_message(embed=embed, view=self)
+
+        for u in cancelled_units:
+            req_id = u.get("request_id")
+            if req_id:
+                asyncio.get_running_loop().run_in_executor(
+                    None, _safe_supabase_auction_action, "update_status", req_id, "Cancelled"
+                )
 
         if self.cog:
             asyncio.create_task(self.cog.sync_to_sheets())

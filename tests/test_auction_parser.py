@@ -880,6 +880,79 @@ def test_discord_auction_views_respect_5_button_row_limit():
     asyncio.run(_check())
 
 
+def test_pass_auction_rotates_all_pending_units_and_cancel_cancels_all():
+    import database
+    database.init_auction_tables()
+
+    item = "Ymir's Radiant Orange Chest"
+    units = [
+        {
+            "request_id": "pass-test-1-1",
+            "message_id": 99001,
+            "user_id": 111,
+            "ign": "AlphaBidder",
+            "team": "",
+            "category": "Chest",
+            "item": item,
+            "canonical_item": item,
+            "unit_label": "1/2",
+            "qty_total": 2,
+            "status": "Pending",
+            "message_link": "",
+            "created_at": "2026-12-01 10:00:00",
+            "updated_at": "2026-12-01 10:00:00",
+            "sheet_synced": 1,
+        },
+        {
+            "request_id": "pass-test-1-2",
+            "message_id": 99001,
+            "user_id": 111,
+            "ign": "AlphaBidder",
+            "team": "",
+            "category": "Chest",
+            "item": item,
+            "canonical_item": item,
+            "unit_label": "2/2",
+            "qty_total": 2,
+            "status": "Pending",
+            "message_link": "",
+            "created_at": "2026-12-01 10:00:01",
+            "updated_at": "2026-12-01 10:00:01",
+            "sheet_synced": 1,
+        },
+        {
+            "request_id": "pass-test-2-1",
+            "message_id": 99002,
+            "user_id": 222,
+            "ign": "BetaBidder",
+            "team": "",
+            "category": "Chest",
+            "item": item,
+            "canonical_item": item,
+            "unit_label": "1/1",
+            "qty_total": 1,
+            "status": "Pending",
+            "message_link": "",
+            "created_at": "2026-12-02 10:00:00",
+            "updated_at": "2026-12-02 10:00:00",
+            "sheet_synced": 1,
+        },
+    ]
+    database.save_auction_request_units(units)
+
+    # Pass AlphaBidder -> ALL 2 pending units must rotate behind BetaBidder without awarding any unit.
+    passed = database.pass_auction_unit_direct("pass-test-1-1")
+    assert passed is not None
+    assert len(passed["rotated_units"]) == 2
+    assert all(u["status"] == "Pending" for u in passed["rotated_units"])
+    assert all(u["created_at"] > "2026-12-02 10:00:00" for u in passed["rotated_units"])
+
+    # Officer Cancel BetaBidder -> marks Pending unit Cancelled
+    cancelled = database.cancel_auction_bid_direct("pass-test-2-1")
+    assert len(cancelled) == 1
+    assert cancelled[0]["status"] == "Cancelled"
+
+
 if __name__ == "__main__":
     import tests.conftest  # Neutralize live DB in standalone mode (B22-F01)
     tests = [obj for name, obj in list(globals().items()) if name.startswith("test_") and callable(obj)]

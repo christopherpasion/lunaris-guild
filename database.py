@@ -174,6 +174,7 @@ from db import (
     get_item_bidders_live_queue,
     award_auction_unit_direct,
     pass_auction_unit_direct,
+    cancel_auction_bid_direct,
     init_lineups_table,
     save_tactical_lineup_db,
     get_tactical_lineup_db,

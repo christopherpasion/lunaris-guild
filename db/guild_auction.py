@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Optional, Tuple, Any
 from db.connection import execute_query, transaction, _add_column_if_missing
 
@@ -1278,30 +1278,117 @@ def award_auction_unit_direct(
 
 def pass_auction_unit_direct(request_id: str) -> Optional[Dict[str, Any]]:
     """
-    Passes on a unit for a member (e.g. member is absent or passed on drop).
-    Atomically moves the unit to the back of the queue by updating created_at to NOW()
-    only if the unit is currently 'Pending'.
-    Returns the updated unit record, or None if not found/not pending.
+    Passes on a drop for a member (e.g. member is absent or passed on drop).
+    Atomically moves ALL Pending units of that member for that canonical_item
+    to the back of the queue by advancing created_at to NOW() (spaced by 1s)
+    without awarding any unit.
+    Returns the updated target unit dict (with 'rotated_units' list attached),
+    or None if not found / not pending.
     """
     if not request_id:
         return None
 
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    now_dt = datetime.now(timezone.utc)
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     with transaction() as cursor:
         cursor.execute(
-            """
-            UPDATE auction_requests
-            SET created_at = ?, updated_at = ?, sheet_synced = 0
-            WHERE request_id = ? AND status = 'Pending'
-            """,
-            (now, now, request_id),
-        )
-        if cursor.rowcount != 1:
-            return None
-
-        cursor.execute(
-            "SELECT * FROM auction_requests WHERE request_id = ?",
+            "SELECT * FROM auction_requests WHERE request_id = ? AND status = 'Pending'",
             (request_id,),
         )
-        updated_row = cursor.fetchone()
-        return dict(updated_row) if updated_row else None
+        target_row = cursor.fetchone()
+        if not target_row:
+            return None
+
+        target = dict(target_row)
+        ign_val = (target.get("ign") or "").strip()
+        canonical_val = (target.get("canonical_item") or target.get("item") or "").strip()
+
+        cursor.execute(
+            """
+            SELECT request_id
+            FROM auction_requests
+            WHERE (request_id = ? OR LOWER(TRIM(ign)) = LOWER(TRIM(?)))
+              AND LOWER(TRIM(COALESCE(canonical_item, item))) = LOWER(TRIM(?))
+              AND status = 'Pending'
+            ORDER BY created_at ASC, request_id ASC
+            """,
+            (request_id, ign_val, canonical_val),
+        )
+        pending_ids = [r["request_id"] for r in cursor.fetchall()]
+        if not pending_ids:
+            return None
+
+        for idx, rid in enumerate(pending_ids, start=1):
+            rot_ts = (now_dt + timedelta(seconds=idx)).strftime("%Y-%m-%d %H:%M:%S")
+            cursor.execute(
+                """
+                UPDATE auction_requests
+                SET created_at = ?, updated_at = ?, sheet_synced = 0
+                WHERE request_id = ? AND status = 'Pending'
+                """,
+                (rot_ts, now_str, rid),
+            )
+
+        placeholders = ",".join("?" for _ in pending_ids)
+        cursor.execute(
+            f"SELECT * FROM auction_requests WHERE request_id IN ({placeholders}) ORDER BY created_at ASC",
+            tuple(pending_ids),
+        )
+        rotated_units = [dict(r) for r in cursor.fetchall()]
+        updated_target = next((u for u in rotated_units if u["request_id"] == request_id), rotated_units[0])
+        result = dict(updated_target)
+        result["rotated_units"] = rotated_units
+        return result
+
+
+def cancel_auction_bid_direct(request_id: str) -> List[Dict[str, Any]]:
+    """
+    Officer-side cancellation of ALL Pending units of a member for the target
+    request's canonical_item. Marks status = 'Cancelled' and sheet_synced = 0.
+    Returns the list of cancelled unit dicts.
+    """
+    if not request_id:
+        return []
+
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with transaction() as cursor:
+        cursor.execute(
+            "SELECT * FROM auction_requests WHERE request_id = ? AND status = 'Pending'",
+            (request_id,),
+        )
+        target_row = cursor.fetchone()
+        if not target_row:
+            return []
+
+        target = dict(target_row)
+        ign_val = (target.get("ign") or "").strip()
+        canonical_val = (target.get("canonical_item") or target.get("item") or "").strip()
+
+        cursor.execute(
+            """
+            SELECT request_id
+            FROM auction_requests
+            WHERE (request_id = ? OR LOWER(TRIM(ign)) = LOWER(TRIM(?)))
+              AND LOWER(TRIM(COALESCE(canonical_item, item))) = LOWER(TRIM(?))
+              AND status = 'Pending'
+            """,
+            (request_id, ign_val, canonical_val),
+        )
+        pending_ids = [r["request_id"] for r in cursor.fetchall()]
+        if not pending_ids:
+            return []
+
+        placeholders = ",".join("?" for _ in pending_ids)
+        cursor.execute(
+            f"""
+            UPDATE auction_requests
+            SET status = 'Cancelled', updated_at = ?, sheet_synced = 0
+            WHERE request_id IN ({placeholders}) AND status = 'Pending'
+            """,
+            (now_str, *pending_ids),
+        )
+        cursor.execute(
+            f"SELECT * FROM auction_requests WHERE request_id IN ({placeholders})",
+            tuple(pending_ids),
+        )
+        return [dict(r) for r in cursor.fetchall()]
