@@ -1761,13 +1761,27 @@ def format_reconciliation_action_summary(a: Dict[str, Any]) -> str:
     return f"• {act_name}: {ign}{row_str}{discord_str}"
 
 
+def _normalize_active_auction_status(raw_status: Any) -> Optional[str]:
+    """Normalizes active ledger statuses ('Pending' / 'Awarded'); returns None for Cancelled/other."""
+    s = str(raw_status or "").strip().lower()
+    if s == "pending":
+        return "Pending"
+    if s == "awarded":
+        return "Awarded"
+    return None
+
+
 def check_auction_queue_parity_sync() -> Dict[str, Any]:
     """
-    Synchronous parity check comparing non-test bid counts between Google Sheets and Supabase.
-    Returns dict with sheet_count, db_count, delta, in_sync.
+    Synchronous active-ledger parity check comparing non-test Pending & Awarded
+    auction rows by request_id and status between Google Sheets and Supabase.
+
+    Cancelled* rows are intentionally excluded because cogs/guild_auction.py never
+    appends pre-sync cancellations to Google Sheets and soft-deletes sheet-removed
+    rows as 'Cancelled (Removed from Sheet)' in Supabase.
     """
-    sheet_count = 0
-    db_count = 0
+    sheet_active: Dict[str, str] = {}
+    db_active: Dict[str, str] = {}
     try:
         from services import sheets as sheets_service
         client = sheets_service.get_gspread_client()
@@ -1778,10 +1792,15 @@ def check_auction_queue_parity_sync() -> Dict[str, Any]:
             ws = sh.worksheet(tab_name)
             all_rows = ws.get_all_values()
             data_rows = all_rows[1:] if len(all_rows) > 1 else []
-            sheet_count = sum(
-                1 for r in data_rows
-                if len(r) > 6 and r[6].strip() and not r[6].strip().startswith("stg-test")
-            )
+            for r in data_rows:
+                if len(r) <= 6:
+                    continue
+                rid = r[6].strip()
+                if not rid or rid.startswith("stg-test"):
+                    continue
+                norm_status = _normalize_active_auction_status(r[5] if len(r) > 5 else "")
+                if norm_status:
+                    sheet_active[rid] = norm_status
     except Exception as e_sheet:
         logger.warning(f"[Auction Watchdog] Could not read Google Sheet for auction parity check: {e_sheet}")
         return {"error": str(e_sheet), "in_sync": True}
@@ -1790,22 +1809,47 @@ def check_auction_queue_parity_sync() -> Dict[str, Any]:
         from services.supabase_service import get_pg_connection
         conn = get_pg_connection()
         if conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT count(*) FROM public.auction_requests WHERE request_id NOT LIKE 'stg-test%'")
-                row = cur.fetchone()
-                db_count = int(row[0]) if row and row[0] is not None else 0
-            conn.close()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT request_id, status
+                        FROM public.auction_requests
+                        WHERE request_id NOT LIKE 'stg-test%'
+                          AND LOWER(TRIM(COALESCE(status, ''))) IN ('pending', 'awarded')
+                        """
+                    )
+                    for row in cur.fetchall() or []:
+                        rid = str(row[0] or "").strip()
+                        norm_status = _normalize_active_auction_status(row[1])
+                        if rid and norm_status:
+                            db_active[rid] = norm_status
+            finally:
+                conn.close()
     except Exception as e_db:
         logger.warning(f"[Auction Watchdog] Could not query Supabase for auction parity check: {e_db}")
         return {"error": str(e_db), "in_sync": True}
 
-    delta = abs(sheet_count - db_count)
+    sheet_ids = set(sheet_active.keys())
+    db_ids = set(db_active.keys())
+    missing_from_sheet = sorted(db_ids - sheet_ids)
+    missing_from_db = sorted(sheet_ids - db_ids)
+    status_mismatches = sorted(
+        rid for rid in (sheet_ids & db_ids) if sheet_active[rid] != db_active[rid]
+    )
+
+    sheet_count = len(sheet_active)
+    db_count = len(db_active)
+    delta = len(missing_from_sheet) + len(missing_from_db) + len(status_mismatches)
     in_sync = (delta == 0)
     return {
         "sheet_count": sheet_count,
         "db_count": db_count,
         "delta": delta,
         "in_sync": in_sync,
+        "missing_from_sheet": missing_from_sheet,
+        "missing_from_db": missing_from_db,
+        "status_mismatches": status_mismatches,
         "error": None
     }
 
@@ -1814,7 +1858,7 @@ async def verify_auction_queue_alignment(bot=None) -> Dict[str, Any]:
     """
     Asynchronous auction queue watchdog check.
     Offloads synchronous gspread and SQL queries to a thread pool.
-    Dispatches warning alerts to Discord officers if parity drift is detected.
+    Dispatches warning alerts to Discord officers if active-ledger parity drift is detected.
     """
     try:
         parity = await asyncio.to_thread(check_auction_queue_parity_sync)
@@ -1825,28 +1869,51 @@ async def verify_auction_queue_alignment(bot=None) -> Dict[str, Any]:
         db_count = parity.get("db_count", 0)
         delta = parity.get("delta", 0)
         in_sync = parity.get("in_sync", True)
+        missing_from_sheet = parity.get("missing_from_sheet") or []
+        missing_from_db = parity.get("missing_from_db") or []
+        status_mismatches = parity.get("status_mismatches") or []
 
         if in_sync:
-            logger.info(f"✅ [Auction Watchdog] Parity verified: Sheet ({sheet_count}) == Supabase ({db_count}).")
+            logger.info(
+                f"✅ [Auction Watchdog] Active ledger parity verified: "
+                f"Sheet ({sheet_count}) == Supabase ({db_count}) Pending/Awarded bids."
+            )
         else:
             logger.warning(
-                f"⚠️ [Auction Watchdog] Auction queue drift detected: "
-                f"Sheet has {sheet_count} bids, Supabase has {db_count} bids (Delta: {delta})."
+                f"⚠️ [Auction Watchdog] Active auction drift detected: "
+                f"Sheet={sheet_count}, Supabase={db_count}, "
+                f"missing_in_sheet={len(missing_from_sheet)}, "
+                f"missing_in_db={len(missing_from_db)}, "
+                f"status_mismatches={len(status_mismatches)} (Total Delta: {delta})."
             )
             try:
                 import services.alert_service as alert_svc
+                fields = [
+                    {"name": "Active Sheet Bids", "value": f"`{sheet_count}`", "inline": True},
+                    {"name": "Active Supabase Bids", "value": f"`{db_count}`", "inline": True},
+                    {"name": "Parity Delta", "value": f"⚠️ `{delta}` issue(s)", "inline": True},
+                ]
+                if missing_from_sheet:
+                    sample = ", ".join(f"`{rid}`" for rid in missing_from_sheet[:5])
+                    more = f" (+{len(missing_from_sheet) - 5} more)" if len(missing_from_sheet) > 5 else ""
+                    fields.append({"name": f"Missing in Sheet ({len(missing_from_sheet)})", "value": f"{sample}{more}", "inline": False})
+                if missing_from_db:
+                    sample = ", ".join(f"`{rid}`" for rid in missing_from_db[:5])
+                    more = f" (+{len(missing_from_db) - 5} more)" if len(missing_from_db) > 5 else ""
+                    fields.append({"name": f"Missing in Supabase ({len(missing_from_db)})", "value": f"{sample}{more}", "inline": False})
+                if status_mismatches:
+                    sample = ", ".join(f"`{rid}`" for rid in status_mismatches[:5])
+                    more = f" (+{len(status_mismatches) - 5} more)" if len(status_mismatches) > 5 else ""
+                    fields.append({"name": f"Status Mismatches ({len(status_mismatches)})", "value": f"{sample}{more}", "inline": False})
+
                 await alert_svc.send_officer_alert(
                     title="⚠️ [Auction Watchdog] Auction Data Drift Detected",
                     description=(
-                        f"Periodic watchdog detected a **{delta}-row discrepancy** between the "
-                        f"Google Sheet Master Roster and Supabase PostgreSQL."
+                        f"Periodic watchdog detected **{delta} active-ledger discrepancy(ies)** "
+                        f"(`Pending`/`Awarded`) between the Google Sheet Master Roster and Supabase PostgreSQL."
                     ),
                     severity="warning",
-                    fields=[
-                        {"name": "Google Sheet Bids", "value": f"`{sheet_count}`", "inline": True},
-                        {"name": "Supabase PostgreSQL Bids", "value": f"`{db_count}`", "inline": True},
-                        {"name": "Parity Delta", "value": f"⚠️ `{delta}` missing", "inline": True},
-                    ],
+                    fields=fields,
                     category="auction_drift_warning",
                 )
             except Exception as alert_err:
