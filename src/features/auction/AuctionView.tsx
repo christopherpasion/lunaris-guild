@@ -10,6 +10,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  SkipForward,
   Trophy,
   X
 } from "lucide-react";
@@ -1550,18 +1551,27 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                       {displayBidders.map((bidder, idx) => {
                         const member = memberLookup.get(bidder.ign.toLowerCase().trim());
                         const prio = getPriorityStyle(idx);
+                        const fullIgnLabel =
+                          member && member.ign.toLowerCase().trim() !== bidder.ign.toLowerCase().trim()
+                            ? `${member.ign} (${bidder.ign})`
+                            : member
+                              ? member.ign
+                              : bidder.ign;
+                        const awardLabel = `Award 1 unit of ${item.itemName} to ${bidder.ign} and rotate remaining to bottom`;
+                        const passLabel = `Pass: Skip ${bidder.ign} and rotate all ${bidder.qty} pending unit(s) to bottom without awarding`;
+                        const cancelLabel = `Cancel ${bidder.ign}'s pending bid for ${item.itemName}`;
 
                         return (
                           <div
                             key={`${item.category}:::${item.itemName}:::${bidder.requestId || bidder.ign}:::${idx}`}
                             className={cx(
-                              "flex items-center justify-between gap-1 sm:gap-2 border px-1.5 sm:px-3 py-1.5 sm:py-2 transition-colors min-w-0",
+                              "group/bidder flex items-center justify-between gap-1.5 sm:gap-2 border px-2 sm:px-3 py-1.5 sm:py-2 transition-colors min-w-0",
                               idx === 0
                                 ? "border-amber-500/30 bg-amber-500/5 hover:bg-amber-500/10"
                                 : "border-slate-800/80 bg-slate-900/40 hover:bg-slate-900/70"
                             )}
                           >
-                            <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
                               <span
                                 className={cx(
                                   "inline-flex items-center justify-center rounded border px-1 sm:px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold shrink-0",
@@ -1571,7 +1581,7 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                                 {prio.label}
                               </span>
 
-                              <div className="min-w-0 flex-1 truncate">
+                              <div className="min-w-0 flex-1 truncate" title={fullIgnLabel}>
                                 {member ? (
                                   <div className="flex items-center gap-1 min-w-0 truncate">
                                     <MemberName member={member} iconSize="w-3.5 h-3.5 sm:w-4 sm:h-4" className="truncate text-xs sm:text-sm" />
@@ -1587,88 +1597,99 @@ export function AuctionView({ guildMembers }: { guildMembers: Member[] }) {
                                   </span>
                                 )}
                               </div>
-
-                              {member ? (
-                                <span className="hidden sm:inline-flex shrink-0"><ClassBadge className={member.mainClass} /></span>
-                              ) : null}
-
-                              {bidder.isPriority && bidder.priorityRank ? (
-                                <span
-                                  className="inline-flex items-center rounded border border-amber-500/40 bg-amber-500/10 px-1 sm:px-1.5 py-0.5 text-[8.5px] sm:text-[9px] font-mono font-semibold text-amber-300 shrink-0 whitespace-nowrap shadow-[0_0_6px_rgba(245,158,11,0.15)]"
-                                  title={`Category Priority Member: Rank #${bidder.priorityRank} on ${item.category} Priority Roster`}
-                                >
-                                  <span className="sm:hidden">P#{bidder.priorityRank}</span>
-                                  <span className="hidden sm:inline">Prio #{bidder.priorityRank}</span>
-                                </span>
-                              ) : null}
                             </div>
 
-                            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-                              <span className="font-mono text-[11px] sm:text-xs font-semibold text-slate-400 whitespace-nowrap mr-0.5">
-                                {bidder.qty > 1 ? `${bidder.qty}u` : "1u"}
-                              </span>
+                            <div className="flex items-center shrink-0">
+                              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                                {bidder.isPriority && bidder.priorityRank ? (
+                                  <span
+                                    className="inline-flex items-center rounded border border-amber-500/40 bg-amber-500/10 px-1 sm:px-1.5 py-0.5 text-[8.5px] sm:text-[9px] font-mono font-semibold text-amber-300 shrink-0 whitespace-nowrap shadow-[0_0_6px_rgba(245,158,11,0.15)]"
+                                    title={`Category Priority Member: Rank #${bidder.priorityRank} on ${item.category} Priority Roster`}
+                                  >
+                                    <span className="sm:hidden">P#{bidder.priorityRank}</span>
+                                    <span className="hidden sm:inline">Prio #{bidder.priorityRank}</span>
+                                  </span>
+                                ) : null}
 
-                              {/* Award Unit Button (B20-F09: Reset state when opening modal) */}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRemoveFromPriorityOnAward(true);
-                                  setAwardError(null);
-                                  setAwardTarget({
-                                    itemName: item.itemName,
-                                    category: item.category,
-                                    bidder,
-                                    rank: idx + 1
-                                  });
-                                }}
-                                className={cx(
-                                  "inline-flex items-center rounded px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-semibold transition-all active:scale-95 whitespace-nowrap cursor-pointer",
-                                  idx === 0
-                                    ? "border border-emerald-500/60 bg-emerald-500/20 text-emerald-300 hover:border-emerald-400 hover:bg-emerald-500/30 shadow-[0_0_8px_rgba(16,185,129,0.2)]"
-                                    : "border border-slate-700 bg-slate-800/80 text-slate-300 hover:border-emerald-500/50 hover:bg-emerald-500/15 hover:text-emerald-300"
-                                )}
-                                title={`Award 1 unit of ${item.itemName} to ${bidder.ign} and rotate remaining to bottom`}
-                              >
-                                <span>Award</span>
-                              </button>
+                                {member ? (
+                                  <span className="hidden sm:inline-flex shrink-0"><ClassBadge className={member.mainClass} /></span>
+                                ) : null}
 
-                              {/* Pass / Skip Button */}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRemoveFromPriorityOnPass(true);
-                                  setPassError(null);
-                                  setPassTarget({
-                                    itemName: item.itemName,
-                                    category: item.category,
-                                    bidder,
-                                    rank: idx + 1
-                                  });
-                                }}
-                                className="inline-flex items-center rounded border border-amber-500/40 bg-amber-500/10 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-semibold text-amber-300 transition-all hover:border-amber-400 hover:bg-amber-500/20 active:scale-95 whitespace-nowrap cursor-pointer"
-                                title={`Skip ${bidder.ign} and rotate all ${bidder.qty} pending unit(s) to bottom without awarding`}
-                              >
-                                <span>Pass</span>
-                              </button>
+                                <span className="font-mono text-[11px] sm:text-xs font-semibold text-slate-400 whitespace-nowrap min-w-[2ch] text-right">
+                                  {bidder.qty > 1 ? `${bidder.qty}u` : "1u"}
+                                </span>
+                              </div>
 
-                              {/* Cancel Bid Button */}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCancelAllUnits(true);
-                                  setCancelError(null);
-                                  setCancelTarget({
-                                    itemName: item.itemName,
-                                    category: item.category,
-                                    bidder,
-                                    rank: idx + 1
-                                  });
-                                }}
-                                className="inline-flex items-center rounded border border-rose-500/40 bg-rose-500/10 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-semibold text-rose-300 transition-all hover:border-rose-400 hover:bg-rose-500/20 active:scale-95 whitespace-nowrap cursor-pointer"
-                                title={`Cancel ${bidder.ign}'s pending bid for ${item.itemName}`}
+                              {/* Roster-style Hover-Reveal Officer Action Icons */}
+                              <div
+                                data-testid={`bidder-actions-${bidder.requestId || idx}`}
+                                className="max-w-[104px] opacity-100 ml-1 [@media(hover:hover)]:max-w-0 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:overflow-hidden [@media(hover:hover)]:ml-0 [@media(hover:hover)]:group-hover/bidder:max-w-[96px] [@media(hover:hover)]:group-hover/bidder:opacity-100 [@media(hover:hover)]:group-hover/bidder:ml-1.5 [@media(hover:hover)]:group-focus-within/bidder:max-w-[96px] [@media(hover:hover)]:group-focus-within/bidder:opacity-100 [@media(hover:hover)]:group-focus-within/bidder:ml-1.5 flex items-center gap-0.5 transition-all duration-150 shrink-0"
                               >
-                                <span>Cancel</span>
-                              </button>
+                                {/* Award Unit Button (B20-F09: Reset state when opening modal) */}
+                                <button
+                                  type="button"
+                                  aria-label={awardLabel}
+                                  title={awardLabel}
+                                  onClick={() => {
+                                    setRemoveFromPriorityOnAward(true);
+                                    setAwardError(null);
+                                    setAwardTarget({
+                                      itemName: item.itemName,
+                                      category: item.category,
+                                      bidder,
+                                      rank: idx + 1
+                                    });
+                                  }}
+                                  className={cx(
+                                    "inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center border transition active:scale-95 cursor-pointer",
+                                    idx === 0
+                                      ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-300 hover:border-emerald-400 hover:bg-emerald-500/30 hover:shadow-[0_0_12px_rgba(16,185,129,0.28)]"
+                                      : "border-blue-400/30 bg-[#030816] text-emerald-300/85 hover:border-emerald-400 hover:bg-emerald-500/20 hover:text-emerald-200 hover:shadow-[0_0_12px_rgba(16,185,129,0.22)]"
+                                  )}
+                                >
+                                  <Trophy className="h-3.5 w-3.5" />
+                                </button>
+
+                                {/* Pass / Skip Button */}
+                                <button
+                                  type="button"
+                                  aria-label={passLabel}
+                                  title={passLabel}
+                                  onClick={() => {
+                                    setRemoveFromPriorityOnPass(true);
+                                    setPassError(null);
+                                    setPassTarget({
+                                      itemName: item.itemName,
+                                      category: item.category,
+                                      bidder,
+                                      rank: idx + 1
+                                    });
+                                  }}
+                                  className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center border border-blue-400/30 bg-[#030816] text-amber-300/85 transition hover:border-amber-400 hover:bg-amber-500/20 hover:text-amber-200 hover:shadow-[0_0_12px_rgba(245,158,11,0.22)] active:scale-95 cursor-pointer"
+                                >
+                                  <SkipForward className="h-3.5 w-3.5" />
+                                </button>
+
+                                {/* Cancel Bid Button */}
+                                <button
+                                  type="button"
+                                  aria-label={cancelLabel}
+                                  title={cancelLabel}
+                                  onClick={() => {
+                                    setCancelAllUnits(true);
+                                    setCancelError(null);
+                                    setCancelTarget({
+                                      itemName: item.itemName,
+                                      category: item.category,
+                                      bidder,
+                                      rank: idx + 1
+                                    });
+                                  }}
+                                  className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center border border-blue-400/30 bg-[#030816] text-rose-300/85 transition hover:border-rose-400 hover:bg-rose-500/20 hover:text-rose-200 hover:shadow-[0_0_12px_rgba(244,63,94,0.22)] active:scale-95 cursor-pointer"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
                             </div>
                           </div>
                         );
