@@ -516,6 +516,59 @@ def insert_new_member_attendance_row(spreadsheet, ign: str) -> int:
     return r
 
 
+def _order_rename_actions_topologically(
+    rename_actions: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Orders `rename_sheet_member` actions so that any rename vacating `old_ign`
+    (e.g. `Androstane -> AndrostaneFS`) executes BEFORE a rename claiming that name
+    (e.g. `Jujubee -> Androstane`), preventing temporary duplicate-IGN collisions on
+    auxiliary worksheets (`Attendance`, `Guidelines`).
+    """
+    if len(rename_actions) <= 1:
+        return list(rename_actions)
+
+    n = len(rename_actions)
+    by_old_clean: Dict[str, int] = {}
+    for idx, act in enumerate(rename_actions):
+        old_clean = sheets.clean_pilot_name(act.get("old_ign", "")).strip().lower()
+        if old_clean and old_clean not in by_old_clean:
+            by_old_clean[old_clean] = idx
+
+    # Edge u -> v means u must execute BEFORE v (u vacates old_ign that v claims as new_ign)
+    adj: Dict[int, List[int]] = {i: [] for i in range(n)}
+    in_degree: Dict[int, int] = {i: 0 for i in range(n)}
+    for idx, act in enumerate(rename_actions):
+        new_clean = sheets.clean_pilot_name(act.get("new_ign", "")).strip().lower()
+        vacating_idx = by_old_clean.get(new_clean)
+        if vacating_idx is not None and vacating_idx != idx:
+            adj[vacating_idx].append(idx)
+            in_degree[idx] += 1
+
+    ready = [i for i in range(n) if in_degree[i] == 0]
+    ordered_indices: List[int] = []
+    visited: Set[int] = set()
+
+    while ready:
+        curr = ready.pop(0)
+        if curr in visited:
+            continue
+        visited.add(curr)
+        ordered_indices.append(curr)
+        for nxt in adj[curr]:
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                ready.append(nxt)
+        ready.sort()
+
+    # Fallback for direct swap cycles (A <-> B): preserve deterministic index order for remaining
+    for i in range(n):
+        if i not in visited:
+            ordered_indices.append(i)
+
+    return [rename_actions[i] for i in ordered_indices]
+
+
 class RosterReconciler:
     """
     Core reconciliation engine comparing authoritative Supabase PostgreSQL membership
@@ -665,20 +718,31 @@ class RosterReconciler:
                     return False
             return True
 
-        # Map active members by normalized IGN, previous IGNs, and Discord ID
+        # Map active members by ID, normalized IGN, previous IGNs (multi-member safe), and Discord ID
+        sql_by_id: Dict[str, Dict[str, Any]] = {}
         sql_by_norm_ign: Dict[str, Dict[str, Any]] = {}
-        sql_by_prev_ign: Dict[str, Dict[str, Any]] = {}
+        sql_by_prev_ign: Dict[str, List[Dict[str, Any]]] = {}
         sql_by_discord_id: Dict[str, Dict[str, Any]] = {}
+        sql_identity_names_by_id: Dict[str, Set[str]] = {}
         for m in active_sql_members:
+            mid = str(m.get("id") or "").strip()
             ign_clean = sheets.clean_pilot_name(m["ign"]).strip().lower()
+            if mid:
+                sql_by_id[mid] = m
             sql_by_norm_ign[ign_clean] = m
+            id_names: Set[str] = {ign_clean} if ign_clean else set()
             prev_igns = m.get("previous_igns") or []
             if isinstance(prev_igns, list):
                 for prev in prev_igns:
                     if prev:
                         prev_clean = sheets.clean_pilot_name(str(prev)).strip().lower()
                         if prev_clean:
-                            sql_by_prev_ign[prev_clean] = m
+                            id_names.add(prev_clean)
+                            bucket = sql_by_prev_ign.setdefault(prev_clean, [])
+                            if not any(str(x.get("id")) == mid for x in bucket):
+                                bucket.append(m)
+            if mid:
+                sql_identity_names_by_id[mid] = id_names
             if m.get("discord_id"):
                 sql_by_discord_id[str(m["discord_id"]).strip()] = m
 
@@ -741,9 +805,37 @@ class RosterReconciler:
                 "error": err_text,
             }
 
-        # 3. Analyze Sheet Rows
+        # 3. Pre-load Authoritative SQL Roster Slots & Analyze Sheet Rows with 1-to-1 Member Claim Exclusivity
+        roster_slots_map = {}
+        contested_rows: Set[int] = set()
+        pending_archive_slots: List[Dict[str, Any]] = []
+        waiting_slot_members: List[Dict[str, Any]] = []
+        slot_member_by_sheet_row: Dict[int, str] = {}
+
+        if hasattr(supabase_service, "get_roster_slots_map"):
+            try:
+                roster_slots_map = supabase_service.get_roster_slots_map(resolved_guild_id) or {}
+            except Exception as e_slots_map:
+                logger.warning(f"Could not pre-load roster_slots_map: {e_slots_map}")
+                roster_slots_map = {}
+            if isinstance(roster_slots_map, dict):
+                for slot_num, slot_info in roster_slots_map.items():
+                    if not isinstance(slot_info, dict):
+                        continue
+                    s_state = slot_info.get("slot_state")
+                    s_row = slot_info.get("sheet_row")
+                    s_mid = str(slot_info.get("member_id") or "").strip()
+                    if s_state == "CONTESTED" and s_row:
+                        contested_rows.add(s_row)
+                    elif s_state == "PENDING_ARCHIVE":
+                        pending_archive_slots.append(slot_info)
+                    elif s_state == "OCCUPIED" and s_row and s_mid:
+                        slot_member_by_sheet_row[s_row] = s_mid
+
         sheet_rows: List[Dict[str, Any]] = []
+        occupied_rows: List[Dict[str, Any]] = []
         ghost_inactive_rows: List[Dict[str, Any]] = []
+        duplicate_active_rows: List[Dict[str, Any]] = []
         active_sheet_members: List[Dict[str, Any]] = []
         vacant_sheet_rows: List[int] = []
 
@@ -769,44 +861,103 @@ class RosterReconciler:
                 vacant_sheet_rows.append(row_num)
                 continue
 
-            # Check if this row's occupant is Active in SQL (current or previous IGN)
-            clean_ign = sheets.clean_pilot_name(ign_val).strip().lower()
-            matched_sql = sql_by_norm_ign.get(clean_ign)
-            is_rename = False
+            row_info["clean_ign"] = sheets.clean_pilot_name(ign_val).strip().lower()
+            occupied_rows.append(row_info)
 
-            if not matched_sql and clean_ign in sql_by_prev_ign:
-                matched_sql = sql_by_prev_ign[clean_ign]
-                is_rename = True
+        claimed_member_ids: Set[str] = set()
+        matched_row_by_num: Dict[int, Dict[str, Any]] = {}
 
-            if matched_sql:
+        # Pass 1: Slot-pinned active member ownership (disambiguates Discord ID / IGN swaps cleanly)
+        for row_info in occupied_rows:
+            slot_mid = slot_member_by_sheet_row.get(row_info["row"])
+            if slot_mid and slot_mid in sql_by_id and slot_mid not in claimed_member_ids:
+                if row_info["clean_ign"] in sql_identity_names_by_id.get(slot_mid, set()):
+                    matched_row_by_num[row_info["row"]] = sql_by_id[slot_mid]
+                    claimed_member_ids.add(slot_mid)
+
+        # Pass 2: Chain-swap-aware exact current IGN match
+        for row_info in occupied_rows:
+            if row_info["row"] in matched_row_by_num:
+                continue
+            clean_ign = row_info["clean_ign"]
+            cand = sql_by_norm_ign.get(clean_ign)
+            if not cand:
+                continue
+            cand_id = str(cand.get("id") or "").strip()
+            if not cand_id or cand_id in claimed_member_ids:
+                continue
+
+            # Detect chain-rename collision (e.g. M1: A -> A_new, M2: B -> A) when slot metadata wasn't pinned:
+            # If another unclaimed active member M1 previously owned `clean_ign` (A) and M1's new IGN (A_new)
+            # is not yet on the sheet, while `cand` (M2) has its own prior IGN (B) sitting on another unmatched row,
+            # defer this row so M1 renames A -> A_new here and M2 renames B -> A in Pass 3.
+            unmatched_other_igns = {
+                r["clean_ign"]
+                for r in occupied_rows
+                if r["row"] not in matched_row_by_num and r["row"] != row_info["row"]
+            }
+            former_owners = [
+                m_prev
+                for m_prev in sql_by_prev_ign.get(clean_ign, [])
+                if str(m_prev.get("id") or "").strip() not in claimed_member_ids
+                and str(m_prev.get("id") or "").strip() != cand_id
+            ]
+            cand_other_prev_on_sheet = any(
+                p_name != clean_ign and p_name in unmatched_other_igns
+                for p_name in sql_identity_names_by_id.get(cand_id, set())
+            )
+            former_owner_missing_new_ign = any(
+                sheets.clean_pilot_name(m_prev["ign"]).strip().lower() not in unmatched_other_igns
+                for m_prev in former_owners
+            )
+            if former_owners and cand_other_prev_on_sheet and former_owner_missing_new_ign:
+                continue
+
+            matched_row_by_num[row_info["row"]] = cand
+            claimed_member_ids.add(cand_id)
+
+        # Pass 3: Unclaimed previous_igns alias match
+        for row_info in occupied_rows:
+            if row_info["row"] in matched_row_by_num:
+                continue
+            clean_ign = row_info["clean_ign"]
+            for cand in sql_by_prev_ign.get(clean_ign, []):
+                cand_id = str(cand.get("id") or "").strip()
+                if cand_id and cand_id not in claimed_member_ids:
+                    matched_row_by_num[row_info["row"]] = cand
+                    claimed_member_ids.add(cand_id)
+                    break
+
+        pending_archive_rows = {s["sheet_row"] for s in pending_archive_slots if isinstance(s, dict) and s.get("sheet_row")}
+
+        # Finalize active, duplicate-active, and inactive-ghost classification
+        for row_info in occupied_rows:
+            r_num = row_info["row"]
+            clean_ign = row_info["clean_ign"]
+            if r_num in matched_row_by_num:
+                matched_sql = matched_row_by_num[r_num]
                 row_info["sql_member"] = matched_sql
-                if is_rename or sheets.clean_pilot_name(matched_sql["ign"]).strip().lower() != clean_ign:
+                if sheets.clean_pilot_name(matched_sql["ign"]).strip().lower() != clean_ign:
                     row_info["is_renamed"] = True
                     row_info["new_ign"] = matched_sql["ign"]
                 active_sheet_members.append(row_info)
             else:
-                # Occupant is NOT active in SQL -> Ghost row!
-                row_info["reason"] = "occupant_inactive_or_absent_in_sql"
-                ghost_inactive_rows.append(row_info)
-
-        # 3b. Authoritative SQL Roster Slots Protection & State Inspection
-        roster_slots_map = {}
-        contested_rows: Set[int] = set()
-        pending_archive_slots: List[Dict[str, Any]] = []
-        waiting_slot_members: List[Dict[str, Any]] = []
-
-        if hasattr(supabase_service, "get_roster_slots_map"):
-            roster_slots_map = supabase_service.get_roster_slots_map(resolved_guild_id)
-            if roster_slots_map:
-                for slot_num, slot_info in roster_slots_map.items():
-                    s_state = slot_info.get("slot_state")
-                    if s_state == "CONTESTED":
-                        contested_rows.add(slot_info["sheet_row"])
-                    elif s_state == "PENDING_ARCHIVE":
-                        pending_archive_slots.append(slot_info)
+                already_claimed_active = (
+                    clean_ign in sql_by_norm_ign
+                    and str(sql_by_norm_ign[clean_ign].get("id") or "").strip() in claimed_member_ids
+                ) or any(
+                    str(m_prev.get("id") or "").strip() in claimed_member_ids
+                    for m_prev in sql_by_prev_ign.get(clean_ign, [])
+                )
+                if already_claimed_active:
+                    if r_num not in contested_rows and r_num not in pending_archive_rows:
+                        row_info["reason"] = "duplicate_active_member_row"
+                        duplicate_active_rows.append(row_info)
+                else:
+                    row_info["reason"] = "occupant_inactive_or_absent_in_sql"
+                    ghost_inactive_rows.append(row_info)
 
         # Protect Contested Rows (Requirement 16) and Pending Archive Rows from generic ghost handling
-        pending_archive_rows = {s["sheet_row"] for s in pending_archive_slots}
         unprotected_ghosts = []
         for ghost in ghost_inactive_rows:
             if ghost["row"] in contested_rows:
@@ -921,10 +1072,11 @@ class RosterReconciler:
         # 7. Compile Reconciliation Plan
         planned_actions: List[Dict[str, Any]] = []
 
-        # Action: Rename / Update Sheet IGN
+        # Action: Rename / Update Sheet IGN (topologically ordered for chain renames A -> A_new, B -> A)
+        raw_rename_actions: List[Dict[str, Any]] = []
         for sm in active_sheet_members:
             if sm.get("is_renamed"):
-                planned_actions.append({
+                raw_rename_actions.append({
                     "action": "rename_sheet_member",
                     "row": sm["row"],
                     "old_ign": sm["ign"],
@@ -932,6 +1084,17 @@ class RosterReconciler:
                     "member_id": sm["sql_member"]["id"],
                     "aliases": sm["sql_member"].get("previous_igns", []),
                 })
+        planned_actions.extend(_order_rename_actions_topologically(raw_rename_actions))
+
+        # Action: Duplicate Active Row Cleanup (clears duplicate DB row without archiving active member as departed)
+        for dup_row in duplicate_active_rows:
+            planned_actions.append({
+                "action": "clear_duplicate_active_row",
+                "row": dup_row["row"],
+                "ign": dup_row["ign"],
+                "class": dup_row["class"],
+                "reason": dup_row["reason"],
+            })
 
         # Action: Ghost Row Reclamation (e.g. Row 79 Spade)
         for ghost in ghost_inactive_rows:
@@ -989,6 +1152,7 @@ class RosterReconciler:
 
         discrepancies_count = (
             len(ghost_inactive_rows)
+            + len(duplicate_active_rows)
             + len(missing_from_sheet)
             + len(stat_discrepancies)
             + len(pending_archive_slots)
@@ -1374,6 +1538,22 @@ class RosterReconciler:
 
 
 
+                        elif act["action"] == "clear_duplicate_active_row":
+                            target_row = act["row"]
+                            dup_ign = act["ign"]
+                            db_clear_payload = [
+                                {"range": f"A{target_row}:G{target_row}", "values": [[""] * 7]},
+                                {"range": f"H{target_row}:P{target_row}", "values": [[""] * 9]},
+                                {"range": f"Q{target_row}:Y{target_row}", "values": [[""] * 9]},
+                                {"range": f"Z{target_row}:AB{target_row}", "values": [["", "", ""]]},
+                                {"range": f"AC{target_row}:AH{target_row}", "values": [[False, "", "", "", "", ""]]},
+                            ]
+                            pace_sheets_api_call(db_ws.batch_update, db_clear_payload)
+                            changes_applied += 1
+                            logger.info(
+                                f"Cleared duplicate active member row {target_row} ({dup_ign}) without archiving active member."
+                            )
+
                         elif act["action"] == "archive_and_clear_ghost_row":
                             target_row = act["row"]
                             ghost_ign = act["ign"]
@@ -1542,6 +1722,10 @@ class RosterReconciler:
             "ghost_inactive_rows": [
                 {"row": g["row"], "ign": g["ign"], "reason": g["reason"]}
                 for g in ghost_inactive_rows
+            ],
+            "duplicate_active_rows": [
+                {"row": d["row"], "ign": d["ign"], "reason": d["reason"]}
+                for d in duplicate_active_rows
             ],
             "missing_from_sheet": [
                 {"id": m["id"], "ign": m["ign"]} for m in missing_from_sheet

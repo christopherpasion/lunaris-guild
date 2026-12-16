@@ -1079,6 +1079,141 @@ def test_50_get_values_500_internal_error_returns_sheets_read_error_gracefully()
         assert "500" in res["error"]
 
 
+def test_51_chain_rename_discord_rebind_no_duplicate_row():
+    """
+    Regression test for Discord ID re-bind & IGN swap (e.g. High Priest 'Androstane' -> 'AndrostaneFS',
+    Professor 'Jujubee' -> 'Androstane'):
+    - Ensures Professor ('0f8083f8') does NOT double-claim both the 'Jujubee' row and the 'Androstane' row.
+    - Ensures 'Androstane -> AndrostaneFS' runs BEFORE 'Jujubee -> Androstane' topologically so Attendance
+      and Guidelines never hit a temporary duplicate-IGN collision.
+    """
+    mock_active = [
+        {
+            "id": "0f8083f8-c273-4df1-ab72-9f66cb68bf98",
+            "ign": "Androstane",
+            "class": "Professor",
+            "previous_igns": ["Jujubee", "HUSSHUSSHUSS"],
+        },
+        {
+            "id": "76b17033-a634-4532-8dba-35b4d83f425b",
+            "ign": "AndrostaneFS",
+            "class": "High Priest",
+            "previous_igns": ["Androstane"],
+        },
+    ]
+    # Sheet currently still has Row 2 = 'Jujubee' and Row 3 = 'Androstane'
+    mock_db = build_mock_db_rows(count=0, custom_ign_map={2: "Jujubee", 3: "Androstane"})
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", True), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 2, "is_full": False, "guild_id": "g-1"}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_roster_slots_map", return_value={}), \
+         patch("services.supabase_service.get_members_pending_slot_assignment", return_value=[]), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.supabase_service.get_pending_guild_imports", return_value=[]), \
+         patch("services.supabase_service.acquire_worker_lease", return_value=True), \
+         patch("services.supabase_service.renew_worker_lease", return_value=True), \
+         patch("services.supabase_service.release_worker_lease", return_value=True), \
+         patch("services.sheets.sort_db_roster_by_gear_rating", return_value=True), \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        db_ws = MagicMock()
+        db_ws.title = "DB"
+        db_ws.get_values.return_value = mock_db
+
+        # Simulate stateful Attendance and Guidelines Col A so topological rename order is genuinely tested!
+        att_col_a = ["IGN", "Jujubee", "Androstane"]
+        gd_col_a = ["IGN", "Jujubee", "Androstane"]
+
+        def make_aux_ws(title, col_state):
+            aux = MagicMock()
+            aux.title = title
+            aux.col_values.side_effect = lambda col: list(col_state)
+            def _update_acell(cell_ref, val):
+                r_idx = int(cell_ref[1:]) - 1
+                col_state[r_idx] = val
+            aux.update_acell.side_effect = _update_acell
+            return aux
+
+        att_ws = make_aux_ws("Attendance", att_col_a)
+        gd_ws = make_aux_ws("Guidelines", gd_col_a)
+
+        sh.worksheets = MagicMock(return_value=[db_ws, att_ws, gd_ws])
+        sh.worksheet = MagicMock(
+            side_effect=lambda name: db_ws if name == "DB" else (att_ws if name == "Attendance" else gd_ws)
+        )
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler(guild_id="g-1")
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        assert res["success"] is True, f"Expected clean execution, got errors: {res['errors']}"
+        assert res["missing_from_sheet"] == []
+        assert res["duplicate_active_rows"] == []
+        assert res["ghost_inactive_rows"] == []
+
+        renames = [a for a in res["planned_actions"] if a["action"] == "rename_sheet_member"]
+        assert len(renames) == 2
+        # Topological order MUST vacate 'Androstane -> AndrostaneFS' BEFORE 'Jujubee -> Androstane'
+        assert renames[0]["old_ign"] == "Androstane"
+        assert renames[0]["new_ign"] == "AndrostaneFS"
+        assert renames[1]["old_ign"] == "Jujubee"
+        assert renames[1]["new_ign"] == "Androstane"
+        assert att_col_a == ["IGN", "Androstane", "AndrostaneFS"]
+        assert gd_col_a == ["IGN", "Androstane", "AndrostaneFS"]
+
+
+def test_52_duplicate_active_member_row_cleared_without_false_archive():
+    """
+    Verifies that if an Active SQL member appears twice on the DB worksheet (e.g. Row 10 and Row 11 both 'Androstane'),
+    the extra row is cleared via `clear_duplicate_active_row` (149 -> 148) WITHOUT archiving the active member to ARCHIVE.
+    """
+    mock_active = [
+        {"id": "uuid-andro", "ign": "Androstane", "class": "Professor", "previous_igns": ["Jujubee"]},
+        {"id": "uuid-fs", "ign": "AndrostaneFS", "class": "High Priest", "previous_igns": ["Androstane"]},
+    ]
+    mock_db = build_mock_db_rows(
+        count=0,
+        custom_ign_map={10: "Androstane", 11: "Androstane", 36: "AndrostaneFS"},
+    )
+
+    with patch("config.ENABLE_SHEETS_SYNC_WRITES", True), \
+         patch("services.supabase_service.get_sql_roster_capacity", return_value={"success": True, "active_count": 2, "is_full": False, "guild_id": "g-1"}), \
+         patch("services.supabase_service.get_all_active_members_sql", return_value=mock_active), \
+         patch("services.supabase_service.get_roster_slots_map", return_value={}), \
+         patch("services.supabase_service.get_members_pending_slot_assignment", return_value=[]), \
+         patch("services.supabase_service.get_all_approved_member_stats_map", return_value={}), \
+         patch("services.supabase_service.get_pending_guild_imports", return_value=[]), \
+         patch("services.supabase_service.acquire_worker_lease", return_value=True), \
+         patch("services.supabase_service.renew_worker_lease", return_value=True), \
+         patch("services.supabase_service.release_worker_lease", return_value=True), \
+         patch("services.sheets.archive_displaced_member") as mock_archive, \
+         patch("services.sheets.sort_db_roster_by_gear_rating", return_value=True), \
+         patch("services.sheets.get_gspread_client") as mock_client:
+        sh = MagicMock()
+        db_ws = MagicMock()
+        db_ws.title = "DB"
+        db_ws.get_values.return_value = mock_db
+        sh.worksheets = MagicMock(return_value=[db_ws])
+        sh.worksheet = MagicMock(return_value=db_ws)
+        mock_client.return_value.open_by_key.return_value = sh
+
+        reconciler = RosterReconciler(guild_id="g-1")
+        res = reconciler.reconcile_sql_to_sheets(dry_run=False)
+
+        assert res["success"] is True
+        assert res["ghost_inactive_rows"] == []
+        assert res["duplicate_active_rows"] == [
+            {"row": 11, "ign": "Androstane", "reason": "duplicate_active_member_row"}
+        ]
+        dup_actions = [a for a in res["planned_actions"] if a["action"] == "clear_duplicate_active_row"]
+        assert len(dup_actions) == 1
+        assert dup_actions[0]["row"] == 11
+        mock_archive.assert_not_called()
+        db_ws.batch_update.assert_called()
+
+
+
 
 
 
