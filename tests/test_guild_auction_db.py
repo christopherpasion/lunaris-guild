@@ -711,6 +711,79 @@ def test_flush_inactive_auction_bids_preserves_active_sql_member_during_sheet_re
         database.execute_query("DELETE FROM auction_requests WHERE message_id = ?", (m_id,), commit=True)
 
 
+def test_flush_inactive_auction_bids_prefers_supabase_over_stale_member_profile():
+    """
+    Regression guard: if local SQLite member_profiles has a stale IGN (e.g. '福Murderous'
+    with previous_ign='Murderous') while authoritative Supabase says status='Active',
+    ign='Murderous', flush_inactive_auction_bids must prioritize Supabase SSOT, heal both
+    auction_requests and member_profiles to 'Murderous', and stay idempotent on repeat runs.
+    """
+    from unittest.mock import patch
+
+    database.init_db()
+    database.init_auction_tables()
+    m_id = 777666555999
+    u_id = 309250999
+    req_id = f"{m_id}-1-1"
+
+    database.execute_query(
+        "INSERT OR REPLACE INTO member_profiles (user_id, ign, previous_ign, updated_at) VALUES (?, ?, ?, ?)",
+        (u_id, "福Murderous", "Murderous", "2026-11-01 00:00:00"),
+        commit=True,
+    )
+    database.save_auction_request_units([
+        {
+            "request_id": req_id,
+            "message_id": m_id,
+            "user_id": u_id,
+            "ign": "福Murderous",
+            "team": "Elite",
+            "category": "Card",
+            "item": "Mirage: Orc Hero Card",
+            "canonical_item": "Mirage: Orc Hero Card",
+            "unit_label": "1/1",
+            "qty_total": 1,
+            "status": "Pending",
+            "message_link": "https://discord.com/channels/1/2/3",
+            "created_at": "2026-12-06 09:33:31",
+            "sheet_synced": 1,
+        }
+    ])
+
+    try:
+        with patch(
+            "services.supabase_service.get_member_by_discord_id",
+            return_value={"id": "uuid-m", "ign": "Murderous", "status": "Active"},
+        ):
+            flushed = database.flush_inactive_auction_bids(["Murderous"])
+            assert flushed == 0
+
+            rec = database.get_auction_request_by_id(req_id)
+            assert rec["status"] == "Pending"
+            assert rec["ign"] == "Murderous"
+            assert rec["sheet_synced"] == 0
+
+            prof = database.execute_query(
+                "SELECT ign, previous_ign FROM member_profiles WHERE user_id = ?",
+                (u_id,),
+                fetch_one=True,
+            )
+            assert prof["ign"] == "Murderous"
+            assert prof["previous_ign"] == "福Murderous"
+
+            # Mark synced and verify idempotency even if sheet active_roster lags
+            database.mark_auction_requests_synced([req_id])
+            flushed_again = database.flush_inactive_auction_bids(["OtherActiveMember"])
+            assert flushed_again == 0
+            rec_again = database.get_auction_request_by_id(req_id)
+            assert rec_again["ign"] == "Murderous"
+            assert rec_again["sheet_synced"] == 1
+    finally:
+        database.execute_query("DELETE FROM auction_requests WHERE message_id = ?", (m_id,), commit=True)
+        database.execute_query("DELETE FROM member_profiles WHERE user_id = ?", (u_id,), commit=True)
+
+
+
 
 
 

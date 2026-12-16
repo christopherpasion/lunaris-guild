@@ -99,3 +99,39 @@ def test_hydrate_sqlite_ign_cache_skips_synthetic_and_upserts_real_ids(tmp_path,
     # Idempotent second run
     second_count = roster_reconciliation._hydrate_sqlite_ign_cache(members)
     assert second_count == 0
+
+
+def test_hydrate_sqlite_ign_cache_updates_stale_member_profiles(tmp_path, monkeypatch):
+    test_db = tmp_path / "test_hydrate_profiles.db"
+    monkeypatch.setenv("DB_PATH", str(test_db))
+    monkeypatch.setattr("db.connection.DB_PATH", str(test_db))
+    database.init_db()
+
+    uid = 708944771074359316
+    database.execute_query(
+        "INSERT OR REPLACE INTO member_profiles (user_id, ign, previous_ign, game_class, updated_at) VALUES (?, ?, ?, ?, ?)",
+        (uid, "Jujubee", "", "Professor", "2026-10-01 00:00:00"),
+        commit=True,
+    )
+
+    members = [
+        {"discord_id": str(uid), "ign": "HUSSHUSSHUSS", "class": "Druid"},
+    ]
+
+    first_count = roster_reconciliation._hydrate_sqlite_ign_cache(members)
+    assert first_count == 1
+    assert database.get_setting(f"user_ign_map_{uid}") == "HUSSHUSSHUSS"
+
+    prof = database.execute_query(
+        "SELECT ign, previous_ign, game_class FROM member_profiles WHERE user_id = ?",
+        (uid,),
+        fetch_one=True,
+    )
+    assert prof["ign"] == "HUSSHUSSHUSS"
+    assert prof["previous_ign"] == "Jujubee"
+    assert prof["game_class"] == "Druid"
+
+    # Idempotent second run
+    second_count = roster_reconciliation._hydrate_sqlite_ign_cache(members)
+    assert second_count == 0
+

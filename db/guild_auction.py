@@ -984,40 +984,52 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
                         (uid, row["request_id"]),
                     )
 
-            # 2. For linked Discord members (uid > 0), check member_profiles and latest application
+            # 2. For linked Discord members (uid > 0), check authoritative Supabase first, then SQLite fallbacks
             if uid > 0:
                 if uid not in user_active_ign_cache:
                     resolved_active_ign: Optional[str] = None
 
-                    # 2a. Check current member_profiles row first (including previous_ign while Sheet DB catches up)
-                    prof_prev_ign: Optional[str] = None
+                    # 2a. Check authoritative Supabase SQL members first (Single Source of Truth)
                     try:
-                        cursor.execute(
-                            "SELECT ign, previous_ign FROM member_profiles WHERE user_id = ? LIMIT 1",
-                            (uid,),
-                        )
-                        prof = cursor.fetchone()
-                    except Exception:
-                        cursor.execute(
-                            "SELECT ign FROM member_profiles WHERE user_id = ? LIMIT 1",
-                            (uid,),
-                        )
-                        prof = cursor.fetchone()
-                    if prof and prof["ign"]:
-                        prof_clean = clean_pilot_name(prof["ign"]).lower().strip()
-                        if prof_clean and prof_clean in clean_active:
-                            resolved_active_ign = prof["ign"]
-                        else:
-                            try:
-                                prof_prev_ign = prof["previous_ign"]
-                            except (KeyError, IndexError):
-                                prof_prev_ign = None
-                            if prof_prev_ign:
-                                prev_clean = clean_pilot_name(prof_prev_ign).lower().strip()
-                                if prev_clean and prev_clean in clean_active:
-                                    resolved_active_ign = prof["ign"]
+                        from services.supabase_service import get_member_by_discord_id
+                        sql_mem = get_member_by_discord_id(str(uid))
+                        if sql_mem and sql_mem.get("status") == "Active":
+                            sql_ign = (sql_mem.get("ign") or "").strip()
+                            if sql_ign:
+                                resolved_active_ign = sql_ign
+                    except Exception as e:
+                        logger.error(f"[GhostFlush] Error in get_member_by_discord_id for uid {uid}: {e}", exc_info=True)
 
-                    # 2b. Check applications ordered by approved status & newest first
+                    # 2b. Fallback: check local SQLite member_profiles (offline / isolated SQLite tests)
+                    if not resolved_active_ign:
+                        prof_prev_ign: Optional[str] = None
+                        try:
+                            cursor.execute(
+                                "SELECT ign, previous_ign FROM member_profiles WHERE user_id = ? LIMIT 1",
+                                (uid,),
+                            )
+                            prof = cursor.fetchone()
+                        except Exception:
+                            cursor.execute(
+                                "SELECT ign FROM member_profiles WHERE user_id = ? LIMIT 1",
+                                (uid,),
+                            )
+                            prof = cursor.fetchone()
+                        if prof and prof["ign"]:
+                            prof_clean = clean_pilot_name(prof["ign"]).lower().strip()
+                            if prof_clean and prof_clean in clean_active:
+                                resolved_active_ign = prof["ign"]
+                            else:
+                                try:
+                                    prof_prev_ign = prof["previous_ign"]
+                                except (KeyError, IndexError):
+                                    prof_prev_ign = None
+                                if prof_prev_ign:
+                                    prev_clean = clean_pilot_name(prof_prev_ign).lower().strip()
+                                    if prev_clean and prev_clean in clean_active:
+                                        resolved_active_ign = prof["ign"]
+
+                    # 2c. Fallback: check applications ordered by approved status & newest first
                     if not resolved_active_ign:
                         try:
                             cursor.execute(
@@ -1058,18 +1070,6 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
                                 if app_prev_clean and app_prev_clean in clean_active:
                                     resolved_active_ign = candidate_ign
                                     break
-
-                    # 2c. Check authoritative SQL members if available (handles renames before Sheet DB catches up)
-                    if not resolved_active_ign:
-                        try:
-                            from services.supabase_service import get_member_by_discord_id
-                            sql_mem = get_member_by_discord_id(str(uid))
-                            if sql_mem and sql_mem.get("status") == "Active":
-                                sql_ign = (sql_mem.get("ign") or "").strip()
-                                if sql_ign:
-                                    resolved_active_ign = sql_ign
-                        except Exception as e:
-                            logger.error(f"[GhostFlush] Error in get_member_by_discord_id for uid {uid}: {e}", exc_info=True)
 
                     logger.info(f"[GhostFlush] uid={uid}: resolved_active_ign='{resolved_active_ign}'")
                     user_active_ign_cache[uid] = resolved_active_ign
@@ -1116,17 +1116,18 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
             if fk_active_ign:
                 if fk_discord_uid > 0:
                     cursor.execute(
-                        "UPDATE auction_requests SET ign = ?, user_id = ?, updated_at = ?, sheet_synced = 0 WHERE request_id = ? AND status = 'Pending'",
-                        (fk_active_ign, fk_discord_uid, now, row["request_id"]),
+                        "UPDATE auction_requests SET ign = ?, user_id = ?, updated_at = ?, sheet_synced = 0 WHERE request_id = ? AND status = 'Pending' AND (COALESCE(ign, '') != ? OR COALESCE(user_id, 0) != ?)",
+                        (fk_active_ign, fk_discord_uid, now, row["request_id"], fk_active_ign, fk_discord_uid),
                     )
                 else:
                     cursor.execute(
-                        "UPDATE auction_requests SET ign = ?, updated_at = ?, sheet_synced = 0 WHERE request_id = ? AND status = 'Pending'",
-                        (fk_active_ign, now, row["request_id"]),
+                        "UPDATE auction_requests SET ign = ?, updated_at = ?, sheet_synced = 0 WHERE request_id = ? AND status = 'Pending' AND COALESCE(ign, '') != ?",
+                        (fk_active_ign, now, row["request_id"], fk_active_ign),
                     )
-                logger.info(
-                    f"[GhostFlush] Preserved & synced active member bid {row['request_id']} -> '{fk_active_ign}' via Supabase member_id FK."
-                )
+                if cursor.rowcount > 0:
+                    logger.info(
+                        f"[GhostFlush] Preserved & synced active member bid {row['request_id']} -> '{fk_active_ign}' via Supabase member_id FK."
+                    )
                 continue
 
             # 3. Neither auction IGN, profile IGN, nor application IGN is active -> member left guild
@@ -1138,14 +1139,17 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
 
         for uid, new_name in renamed_map.items():
             cursor.execute(
-                "UPDATE auction_requests SET ign = ?, updated_at = ?, sheet_synced = 0 WHERE user_id = ? AND status = 'Pending'",
-                (new_name, now, uid),
+                "UPDATE auction_requests SET ign = ?, updated_at = ?, sheet_synced = 0 WHERE user_id = ? AND status = 'Pending' AND COALESCE(ign, '') != ?",
+                (new_name, now, uid, new_name),
             )
+            if cursor.rowcount > 0:
+                logger.info(
+                    f"Auto-renamed {cursor.rowcount} pending bid(s) for user_id {uid} to '{new_name}' matching active roster."
+                )
             cursor.execute(
-                "UPDATE member_profiles SET ign = ? WHERE user_id = ?",
-                (new_name, uid),
+                "UPDATE member_profiles SET previous_ign = CASE WHEN COALESCE(ign, '') != '' AND ign != ? THEN ign ELSE previous_ign END, ign = ? WHERE user_id = ? AND COALESCE(ign, '') != ?",
+                (new_name, new_name, uid, new_name),
             )
-            logger.info(f"Auto-renamed pending bids for user_id {uid} to '{new_name}' matching active roster.")
 
         if cancelled_ids:
             placeholders = ",".join("?" for _ in cancelled_ids)

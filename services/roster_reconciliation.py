@@ -44,38 +44,68 @@ logger = logging.getLogger("lunaris.reconciliation")
 
 def _hydrate_sqlite_ign_cache(active_sql_members: List[Dict[str, Any]]) -> int:
     """
-    Hydrates local SQLite `user_ign_map_{discord_id}` entries from active Supabase
-    members so all cogs reading local SQLite recognize 100% of active guild members.
+    Hydrates local SQLite `user_ign_map_{discord_id}` entries and existing
+    `member_profiles` rows from active Supabase members so all cogs reading local
+    SQLite stay aligned with authoritative website/Discord renames.
     Skips synthetic `880000...` placeholder IDs and non-numeric IDs.
     """
-    desired: Dict[str, str] = {}
+    desired_by_did: Dict[str, Tuple[str, str]] = {}
     for m in active_sql_members or []:
         did = str(m.get("discord_id") or "").strip()
         ign = str(m.get("ign") or "").strip()
+        m_cls = str(m.get("class") or m.get("main_class") or "").strip()
         if not did or not ign or not did.isdigit() or did.startswith("880000"):
             continue
-        desired[f"user_ign_map_{did}"] = ign
+        desired_by_did[did] = (ign, m_cls)
 
-    if not desired:
+    if not desired_by_did:
         return 0
 
     import database
 
-    updated = 0
+    updated_dids: Set[str] = set()
     with database.transaction() as cur:
         cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='guild_settings'")
-        if not cur.fetchone():
-            return 0
-        cur.execute("SELECT key, value FROM guild_settings WHERE key LIKE 'user_ign_map_%'")
-        existing = {row[0]: (row[1] or "") for row in cur.fetchall() if row and row[0]}
-        to_upsert = [(k, v) for k, v in desired.items() if existing.get(k, "").strip() != v]
-        if to_upsert:
-            cur.executemany(
-                "INSERT INTO guild_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                to_upsert,
-            )
-            updated = len(to_upsert)
-    return updated
+        if cur.fetchone():
+            cur.execute("SELECT key, value FROM guild_settings WHERE key LIKE 'user_ign_map_%'")
+            existing = {row[0]: (row[1] or "") for row in cur.fetchall() if row and row[0]}
+            to_upsert = []
+            for did, (ign, _) in desired_by_did.items():
+                key = f"user_ign_map_{did}"
+                if existing.get(key, "").strip() != ign:
+                    to_upsert.append((key, ign))
+                    updated_dids.add(did)
+            if to_upsert:
+                cur.executemany(
+                    "INSERT INTO guild_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    to_upsert,
+                )
+
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='member_profiles'")
+        if cur.fetchone():
+            cur.execute("SELECT user_id, ign, game_class FROM member_profiles")
+            existing_profs = {
+                str(r[0]): ((r[1] or "").strip(), (r[2] or "").strip())
+                for r in cur.fetchall()
+                if r and r[0] is not None
+            }
+            for did, (ign, m_cls) in desired_by_did.items():
+                if did not in existing_profs:
+                    continue
+                cur_ign, cur_cls = existing_profs[did]
+                if cur_ign != ign or (m_cls and cur_cls != m_cls):
+                    cur.execute(
+                        """
+                        UPDATE member_profiles
+                        SET previous_ign = CASE WHEN COALESCE(ign, '') != '' AND ign != ? THEN ign ELSE previous_ign END,
+                            ign = ?,
+                            game_class = CASE WHEN ? != '' THEN ? ELSE game_class END
+                        WHERE user_id = ?
+                        """,
+                        (ign, ign, m_cls, m_cls, int(did)),
+                    )
+                    updated_dids.add(did)
+    return len(updated_dids)
 
 _RECONCILIATION_LOCK = threading.Lock()
 _ASYNC_RECONCILIATION_LOCK = asyncio.Lock()
