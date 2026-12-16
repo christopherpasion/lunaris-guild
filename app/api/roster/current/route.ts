@@ -411,9 +411,9 @@ export async function GET(request?: Request) {
       sessionUser
     );
 
-    const cacheHeaders: Record<string, string> = isOfficer
-      ? { "Cache-Control": "private, no-store, no-cache, must-revalidate" }
-      : { "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300" };
+    const cacheHeaders: Record<string, string> = {
+      "Cache-Control": "private, no-store, no-cache, must-revalidate"
+    };
 
     return NextResponse.json(
       {
@@ -428,7 +428,8 @@ export async function GET(request?: Request) {
           raidLeaders: (roster.generated_meta as any)?.raid_leaders ?? {},
           partyLeaders: (roster.generated_meta as any)?.party_leaders ?? {},
           revision: rosterRevision,
-          updatedAt: (roster.generated_meta as any)?.updated_at
+          updatedAt: (roster.generated_meta as any)?.updated_at,
+          syncedFromSheet: (roster.generated_meta as any)?.synced_from_sheet ?? null
         },
         raids,
         unassigned,

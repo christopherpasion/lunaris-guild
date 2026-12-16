@@ -39,7 +39,7 @@ import {
   getStoredValue,
   setStoredValue
 } from "@/src/features/shared/class-styles";
-import { getTacticalRaidGroups } from "@/src/features/shared/tactical-helpers";
+import { getRosterPartyLabel, getTacticalRaidGroups } from "@/src/features/shared/tactical-helpers";
 import type { WarMode } from "@/src/types";
 import { PortalModal } from "./PortalModal";
 import { CalamityZoneView } from "./CalamityZoneView";
@@ -68,6 +68,7 @@ interface MemberPortalViewProps {
   guildMembers: Member[];
   benchmarks: ClassBenchmark[];
   rosters: RosterRaid[];
+  partyNamesMeta?: Record<string, Record<string, string>>;
   raidLeadersByGroup?: Record<string, string>;
   warMode?: WarMode;
   isLoadingMemberData?: boolean;
@@ -488,6 +489,7 @@ export function MemberPortalView({
   guildMembers,
   benchmarks,
   rosters,
+  partyNamesMeta,
   raidLeadersByGroup,
   warMode,
   isLoadingMemberData = false,
@@ -791,7 +793,7 @@ export function MemberPortalView({
 
           if (inParty) {
             squadName = raid.name;
-            partyName = `Party ${party.number}`;
+            partyName = getRosterPartyLabel(raid, party, partyNamesMeta, warMode || "GL");
             
             // Find which tactical group this party belongs to
             const matchedGroup = tacticalGroups.find((g) => g.partyNumbers.includes(party.number));
@@ -822,7 +824,7 @@ export function MemberPortalView({
     }
 
     return { squadName, partyName, teammates, lane, tacticalGroupName, raidLeaderMember };
-  }, [rosters, currentMember, warMode, raidLeadersByGroup, guildMembers]);
+  }, [rosters, currentMember, partyNamesMeta, warMode, raidLeadersByGroup, guildMembers]);
 
   // Comprehensive Stat form state with individual enhancement slots
   const [editedStats, setEditedStats] = useState<Record<string, any>>(() => {
@@ -2128,7 +2130,7 @@ export function MemberPortalView({
               <div className="flex flex-col justify-between gap-3 sm:gap-4 border-b border-slate-800/80 pb-3.5 sm:pb-5 md:flex-row md:items-center">
                 <div>
                   <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Active Assignment · Guild League
+                    Active Assignment · {warMode === "WOE" ? "Siege / WoE" : "Guild League"}
                   </div>
                   <h2 className="mt-1 text-lg sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2 sm:gap-3 flex-wrap">
                     <span>

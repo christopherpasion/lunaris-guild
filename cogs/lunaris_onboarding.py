@@ -2473,9 +2473,14 @@ async def setup(bot: commands.Bot):
     cog = LunarisOnboardingCog(bot)
     await bot.add_cog(cog)
     try:
-        from services.roster_reconciliation import run_periodic_reconciliation_loop, run_on_demand_sync_listener
+        from services.roster_reconciliation import (
+            run_periodic_reconciliation_loop,
+            run_on_demand_sync_listener,
+            run_war_window_lineup_mirror_loop,
+        )
         bot.loop.create_task(run_periodic_reconciliation_loop(bot, interval_seconds=1800))
         bot.loop.create_task(run_on_demand_sync_listener(bot, poll_interval_seconds=15))
+        bot.loop.create_task(run_war_window_lineup_mirror_loop(bot, step_minutes=5))
     except Exception as e_recon:
         logger.debug(f"Could not initialize periodic roster reconciliation: {e_recon}")
 

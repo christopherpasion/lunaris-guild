@@ -1236,6 +1236,97 @@ def test_sanitize_build_for_class_rejects_stale_job_change_builds():
     assert _sanitize_build_for_class("Gatling", "Rebel") == "Gatling"
 
 
+def test_war_lineup_mirror_window_schedule_manila_time():
+    """
+    Verifies War-Night Window activates strictly on Tuesday, Thursday, and Sunday
+    between 20:45 (8:45 PM) and 22:15 (10:15 PM) GMT+8 (covering 9:30 PM & 10:00 PM),
+    and stays completely idle on off-hours and off-days.
+    """
+    from datetime import datetime, timezone
+    from services.roster_reconciliation import (
+        is_war_lineup_mirror_window,
+        seconds_until_next_war_mirror_tick,
+    )
+
+    # 2026-12-17 is Thursday. 13:30 UTC == 21:30 GMT+8 (9:30 PM PH Time) -> True
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 17, 13, 30, tzinfo=timezone.utc)) is True
+    # 14:00 UTC == 22:00 GMT+8 (10:00 PM PH Time) -> True
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 17, 14, 0, tzinfo=timezone.utc)) is True
+    # 12:45 UTC == 20:45 GMT+8 (8:45 PM PH Time) -> True (window start)
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 17, 12, 45, tzinfo=timezone.utc)) is True
+    # 14:15 UTC == 22:15 GMT+8 (10:15 PM PH Time) -> True (window end)
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 17, 14, 15, tzinfo=timezone.utc)) is True
+
+    # Just outside window on Thursday: 20:44 GMT+8 (12:44 UTC) and 22:16 GMT+8 (14:16 UTC) -> False
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 17, 12, 44, tzinfo=timezone.utc)) is False
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 17, 14, 16, tzinfo=timezone.utc)) is False
+
+    # Tuesday (2026-12-15) 21:30 GMT+8 (13:30 UTC) and Sunday (2026-12-20) 22:00 GMT+8 (14:00 UTC) -> True
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 15, 13, 30, tzinfo=timezone.utc)) is True
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 20, 14, 0, tzinfo=timezone.utc)) is True
+
+    # Off-days (Wednesday 2026-12-16 and Saturday 2026-12-19 at 21:30 GMT+8) -> False
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 16, 13, 30, tzinfo=timezone.utc)) is False
+    assert is_war_lineup_mirror_window(datetime(2026, 12, 19, 13, 30, tzinfo=timezone.utc)) is False
+
+    # 21:27:00 GMT+8 (13:27:00 UTC) -> exactly 180s until 21:30:00 GMT+8
+    assert seconds_until_next_war_mirror_tick(
+        datetime(2026, 12, 17, 13, 27, 0, tzinfo=timezone.utc), step_minutes=5
+    ) == 180.0
+
+
+def test_parse_lineup_sheet_grid_column_major_mapping():
+    """
+    Verifies parse_lineup_sheet_grid maps Elite (1..12) and Sub (1..18) in column-major
+    order matching website tactical-helpers.ts ([1,4,7,10] Top, [2,5,8,11] Mid, [3,6,9,12] Bot).
+    """
+    from services.roster_reconciliation import parse_lineup_sheet_grid
+
+    grid = [["" for _ in range(28)] for _ in range(30)]
+    # Elite Top/Mid/Bot in Col B (idx 1) -> Parties 1, 2, 3; Col D (idx 3) Top -> Party 4
+    grid[4][1] = "TOP 1"
+    grid[5][1] = "LimTm"
+    grid[12][1] = "MID 1"
+    grid[13][1] = "KhyeL"
+    grid[20][1] = "BOT 1"
+    grid[21][1] = "KinkyGoat"
+    grid[4][3] = "TOP 2"
+    grid[5][3] = "👑 HUSSHUSSHUSS"
+
+    # Sub Col M (idx 12) Top/Mid/Bot -> Parties 1, 2, 3; Col O (idx 14) Top -> Party 4
+    grid[4][12] = "TOP 1"
+    grid[5][12] = "Floor"
+    grid[11][12] = "MID 1"
+    grid[12][12] = "AmadeuS"
+    grid[18][12] = "BOT 1"
+    grid[19][12] = "👑 PinoyImport"
+    grid[4][14] = "TOP 2"
+    grid[5][14] = "DUCK"
+
+    # Raid Leaders
+    grid[5][9], grid[5][10] = "TOP", "狼Jigglypuff"
+    grid[6][9], grid[6][10] = "MID", "天使宝贝"
+    grid[7][9], grid[7][10] = "BOT", "RobRun"
+    grid[2][26], grid[2][27] = "TOP", "狼Ratata"
+    grid[2][25] = "狼Psyduck"
+
+    parsed = parse_lineup_sheet_grid(grid)
+    assert parsed["elite_slots"][1][0] == "LimTm"
+    assert parsed["elite_slots"][2][0] == "KhyeL"
+    assert parsed["elite_slots"][3][0] == "KinkyGoat"
+    assert parsed["elite_slots"][4][0] == "👑 HUSSHUSSHUSS"
+    assert parsed["sub_slots"][1][0] == "Floor"
+    assert parsed["sub_slots"][2][0] == "AmadeuS"
+    assert parsed["sub_slots"][3][0] == "👑 PinoyImport"
+    assert parsed["sub_slots"][4][0] == "DUCK"
+    assert parsed["inline_party_leaders"]["elite-party-4"] == "👑 HUSSHUSSHUSS"
+    assert parsed["inline_party_leaders"]["sub-party-3"] == "👑 PinoyImport"
+    assert parsed["raid_leaders"]["gl-elite-top"] == "狼Jigglypuff"
+    assert parsed["raid_leaders"]["gl-sub-top"] == "狼Ratata"
+    assert parsed["raid_leaders"]["woe-sub-raid-1"] == "狼Psyduck"
+
+
+
 
 
 

@@ -172,5 +172,26 @@ describe("Wide Google-Sheets-Style Roster View (Side-by-Side All + Bounded Zoom 
     expect(rosterSource).toContain("lunaris.roster.teamFilter.v2");
     expect(rosterSource).toContain("lunaris.roster.fitZoom.v2");
     expect(rosterSource).toContain("lunaris.roster.zoom.v2");
+    expect(rosterSource).toContain('data-testid="roster-sync-sheet"');
+  });
+
+  it("exposes Sync Sheet button on RosterView and maps Google Sheet partyNamesMeta in MemberPortalView", () => {
+    const commandCenterSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/LunarisCommandCenter.tsx"),
+      "utf8"
+    );
+    const memberPortalSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/MemberPortalView.tsx"),
+      "utf8"
+    );
+    const rosterCurrentRouteSource = fs.readFileSync(
+      path.resolve(process.cwd(), "app/api/roster/current/route.ts"),
+      "utf8"
+    );
+
+    expect(commandCenterSource).toContain("partyNamesMeta={partyNamesMeta}");
+    expect(memberPortalSource).toContain("getRosterPartyLabel(raid, party, partyNamesMeta, warMode || \"GL\")");
+    expect(rosterCurrentRouteSource).toContain('"Cache-Control": "private, no-store, no-cache, must-revalidate"');
+    expect(rosterCurrentRouteSource).not.toContain("s-maxage=60");
   });
 });

@@ -22,6 +22,7 @@ Strict Invariants:
 """
 
 import asyncio
+import hashlib
 import json
 import re
 import logging
@@ -30,7 +31,7 @@ import socket
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -574,6 +575,207 @@ def _order_rename_actions_topologically(
             ordered_indices.append(i)
 
     return [rename_actions[i] for i in ordered_indices]
+
+
+MANILA_TZ = timezone(timedelta(hours=8))
+# War nights in Asia/Manila (GMT+8): Tuesday (1), Thursday (3), Sunday (6)
+WAR_LINEUP_MIRROR_WEEKDAYS = frozenset({1, 3, 6})
+# Active war-prep & match window: 8:45 PM (20:45) through 10:15 PM (22:15) GMT+8 inclusive
+WAR_LINEUP_MIRROR_START_MINUTE = 20 * 60 + 45
+WAR_LINEUP_MIRROR_END_MINUTE = 22 * 60 + 15
+
+_ELITE_COLS = (1, 3, 5, 7)  # Cols B, D, F, H (0-indexed)
+_ELITE_ROW_BLOCKS = ((5, 10), (13, 18), (21, 26))  # Sheet rows 6:10, 14:18, 22:26
+_SUB_COLS = (12, 14, 16, 18, 20, 22)  # Cols M, O, Q, S, U, W (0-indexed)
+_SUB_ROW_BLOCKS = ((5, 10), (12, 17), (19, 24))  # Sheet rows 6:10, 13:17, 20:24
+
+_DEFAULT_ELITE_PARTY_NAMES: Dict[str, str] = {
+    "1": "TOP 1",
+    "2": "MID 1",
+    "3": "BOT 1",
+    "4": "TOP 2",
+    "5": "MID 2",
+    "6": "BOT 2",
+    "7": "TOP MVP- PORTAL DEF",
+    "8": "FLEX 3",
+    "9": "BOT MVP - PORTAL DEF",
+    "10": "TOP MVP - MVP PRIORITY",
+    "11": "FLEX 4",
+    "12": "BOT MVP - MVP PRIORITY",
+}
+
+_DEFAULT_SUB_PARTY_NAMES: Dict[str, str] = {
+    "1": "TOP 1",
+    "2": "MID 1",
+    "3": "BOT 1",
+    "4": "TOP 2",
+    "5": "MID 2",
+    "6": "BOT 2",
+    "7": "TOP 3",
+    "8": "MID 3",
+    "9": "BOT 3",
+    "10": "TOP 4",
+    "11": "MID 4",
+    "12": "BOT 4",
+    "13": "TOP MVP",
+    "14": "MID 5",
+    "15": "BOT MVP",
+    "16": "FLEX TOP",
+    "17": "FLEX MID",
+    "18": "FLEX BOT",
+}
+
+
+def is_war_lineup_mirror_window(now_utc: Optional[datetime] = None) -> bool:
+    """
+    Returns True when `now_utc` falls inside the active War-Night Window in Asia/Manila (GMT+8):
+    Tuesday, Thursday, or Sunday between 20:45 (8:45 PM) and 22:15 (10:15 PM) inclusive.
+    """
+    dt = now_utc or datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    manila_dt = dt.astimezone(MANILA_TZ)
+    if manila_dt.weekday() not in WAR_LINEUP_MIRROR_WEEKDAYS:
+        return False
+    minute_of_day = manila_dt.hour * 60 + manila_dt.minute
+    return WAR_LINEUP_MIRROR_START_MINUTE <= minute_of_day <= WAR_LINEUP_MIRROR_END_MINUTE
+
+
+def seconds_until_next_war_mirror_tick(
+    now_utc: Optional[datetime] = None, step_minutes: int = 5
+) -> float:
+    """
+    Computes seconds until the next `step_minutes` clock boundary in Asia/Manila (GMT+8)
+    so 21:30:00 (9:30 PM) and 22:00:00 (10:00 PM) are hit accurately on the boundary.
+    """
+    dt = now_utc or datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    manila_dt = dt.astimezone(MANILA_TZ)
+    step_sec = max(60, int(step_minutes) * 60)
+    elapsed_in_hour = manila_dt.minute * 60 + manila_dt.second + (manila_dt.microsecond / 1_000_000.0)
+    rem = step_sec - (elapsed_in_hour % step_sec)
+    if rem < 1.0:
+        rem += step_sec
+    return rem
+
+
+def parse_lineup_sheet_grid(vals: List[List[str]]) -> Dict[str, Any]:
+    """
+    Parses Google Sheet `LINEUP!A1:AB30` in column-major order matching website `tactical-helpers.ts`:
+    - Elite parties 1..12: [1,4,7,10] Top row, [2,5,8,11] Mid row, [3,6,9,12] Bot row.
+    - Sub parties 1..18: [1,4,7,10,13,16] Top row, [2,5,8,11,14,17] Mid row, [3,6,9,12,15,18] Bot row.
+    Extracts live party headers, GL & WOE raid leaders, and inline/card party leaders.
+    """
+    def _cell(r: int, c: int) -> str:
+        if 0 <= r < len(vals) and 0 <= c < len(vals[r]):
+            return str(vals[r][c] or "").strip()
+        return ""
+
+    elite_slots: Dict[int, List[str]] = {}
+    sub_slots: Dict[int, List[str]] = {}
+    inline_party_leaders: Dict[str, str] = {}
+    card_party_leaders: Dict[str, str] = {}
+    party_names: Dict[str, Dict[str, str]] = {
+        "Elite Team": dict(_DEFAULT_ELITE_PARTY_NAMES),
+        "Sub Team": dict(_DEFAULT_SUB_PARTY_NAMES),
+    }
+
+    for col_i, c_idx in enumerate(_ELITE_COLS):
+        for row_i, (r_start, r_end) in enumerate(_ELITE_ROW_BLOCKS):
+            p_num = col_i * 3 + row_i + 1
+            p_key = f"elite-party-{p_num}"
+            hdr = _cell(r_start - 1, c_idx)
+            if hdr:
+                party_names["Elite Team"][str(p_num)] = hdr
+            slots_for_party: List[str] = []
+            for r in range(r_start, r_end):
+                raw = _cell(r, c_idx)
+                if raw and ("👑" in raw or "⭐" in raw):
+                    if p_key not in inline_party_leaders or "👑" in raw:
+                        inline_party_leaders[p_key] = raw
+                slots_for_party.append(raw)
+            elite_slots[p_num] = slots_for_party
+
+    for col_i, c_idx in enumerate(_SUB_COLS):
+        for row_i, (r_start, r_end) in enumerate(_SUB_ROW_BLOCKS):
+            p_num = col_i * 3 + row_i + 1
+            p_key = f"sub-party-{p_num}"
+            hdr = _cell(r_start - 1, c_idx)
+            if hdr:
+                party_names["Sub Team"][str(p_num)] = hdr
+            slots_for_party = []
+            for r in range(r_start, r_end):
+                raw = _cell(r, c_idx)
+                if raw and ("👑" in raw or "⭐" in raw):
+                    if p_key not in inline_party_leaders or "👑" in raw:
+                        inline_party_leaders[p_key] = raw
+                slots_for_party.append(raw)
+            sub_slots[p_num] = slots_for_party
+
+    # Leader dropdown cards in K11:K22 (row-major Elite) and Z8:Z25 (row-major Sub)
+    elite_row_major_pnums = (1, 4, 7, 10, 2, 5, 8, 11, 3, 6, 9, 12)
+    for idx, p_num in enumerate(elite_row_major_pnums):
+        k_val = _cell(10 + idx, 10)
+        if k_val:
+            card_party_leaders[f"elite-party-{p_num}"] = k_val
+
+    sub_row_major_pnums = (1, 4, 7, 10, 13, 16, 2, 5, 8, 11, 14, 17, 3, 6, 9, 12, 15, 18)
+    for idx, p_num in enumerate(sub_row_major_pnums):
+        z_val = _cell(7 + idx, 25)
+        if z_val:
+            card_party_leaders[f"sub-party-{p_num}"] = z_val
+
+    raid_leaders: Dict[str, str] = {}
+    # Elite GL Raid Leaders (J6:K8 -> rows 5, 6, 7 cols 9 & 10)
+    for r in (5, 6, 7):
+        lane = _cell(r, 9).upper()
+        lead = _cell(r, 10)
+        if not lead:
+            continue
+        if lane == "TOP":
+            raid_leaders["gl-elite-top"] = lead
+            raid_leaders.setdefault("woe-raid-elite-1", lead)
+        elif lane == "MID":
+            raid_leaders["gl-elite-mid"] = lead
+            raid_leaders.setdefault("woe-raid-elite-2", lead)
+        elif lane == "BOT":
+            raid_leaders["gl-elite-bot"] = lead
+
+    # Sub GL Raid Leaders (AA3:AB5 -> rows 2, 3, 4 cols 26 & 27)
+    for r in (2, 3, 4):
+        lane = _cell(r, 26).upper()
+        lead = _cell(r, 27)
+        if not lead:
+            continue
+        if lane == "TOP":
+            raid_leaders["gl-sub-top"] = lead
+        elif lane == "MID":
+            raid_leaders["gl-sub-mid"] = lead
+        elif lane == "BOT":
+            raid_leaders["gl-sub-bot"] = lead
+
+    # Sub WOE Raid Leaders (Y3:Z5 -> rows 2, 3, 4 cols 24 & 25)
+    z3_lead = _cell(2, 25)
+    z4_lead = _cell(3, 25)
+    z5_lead = _cell(4, 25)
+    if z3_lead:
+        raid_leaders["woe-sub-raid-1"] = z3_lead
+        raid_leaders["woe-sub-1f"] = z3_lead
+    if z4_lead:
+        raid_leaders["woe-sub-2f"] = z4_lead
+    if z5_lead:
+        raid_leaders["woe-sub-raid-2"] = z5_lead
+        raid_leaders["woe-sub-emp"] = z5_lead
+
+    return {
+        "elite_slots": elite_slots,
+        "sub_slots": sub_slots,
+        "party_names": party_names,
+        "raid_leaders": raid_leaders,
+        "inline_party_leaders": inline_party_leaders,
+        "card_party_leaders": card_party_leaders,
+    }
 
 
 class RosterReconciler:
@@ -1778,6 +1980,438 @@ class RosterReconciler:
                 self.reconcile_sql_to_sheets, dry_run=dry_run, max_retries=max_retries
             )
 
+    def reconcile_sheet_lineup_to_sql(
+        self, dry_run: bool = False, force: bool = False, max_retries: int = 3
+    ) -> Dict[str, Any]:
+        """
+        Mirrors the Google Sheets 'LINEUP' tab (12 Elite + 18 Sub parties, column-major,
+        plus GL & WOE raid/party leaders) into Supabase public.rosters and public.roster_slots
+        for active/upcoming Guild League and Siege/WoE events.
+        Uses a SHA-256 fingerprint in public.guild_settings so unchanged reads perform 0 SQL writes.
+        """
+        client = sheets.get_gspread_client()
+        if not client:
+            return {"success": False, "status": "error", "error": "Google Sheets client unavailable"}
+
+        vals: Optional[List[List[str]]] = None
+        last_err: Optional[Exception] = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                sh = pace_sheets_api_call(client.open_by_key, self.sheet_id)
+                lineup_ws = None
+                for ws in pace_sheets_api_call(sh.worksheets):
+                    if ws.title.strip().upper() in ("LINEUP", "GL", "GUILD LINEUP"):
+                        lineup_ws = ws
+                        break
+                if not lineup_ws:
+                    return {"success": False, "status": "error", "error": "LINEUP tab not found"}
+                vals = pace_sheets_api_call(lineup_ws.get_values, "A1:AB30") or []
+                break
+            except Exception as exc:
+                last_err = exc
+                if attempt < max_retries:
+                    time.sleep(min(4.0, 0.8 * (2 ** (attempt - 1))))
+                else:
+                    logger.warning(f"Failed reading LINEUP!A1:AB30 after {max_retries} attempts: {exc}")
+                    return {"success": False, "status": "error", "error": str(exc)}
+
+        parsed = parse_lineup_sheet_grid(vals or [])
+
+        conn = None
+        try:
+            conn = supabase_service.get_pg_connection()
+            with conn.cursor() as cur:
+                resolved_gid = self.guild_id or supabase_service.get_guild_id(cur)
+                cur.execute(
+                    """
+                    SELECT id, ign, role, attendance_score, performance_score, previous_igns
+                    FROM public.members
+                    WHERE guild_id = %s AND status = 'Active'
+                    """,
+                    (resolved_gid,),
+                )
+                active_rows = cur.fetchall() or []
+
+                by_clean: Dict[str, Dict[str, Any]] = {}
+                by_norm: Dict[str, Dict[str, Any]] = {}
+                for m_id, ign, role, att_score, perf_score, prev_igns in active_rows:
+                    att_val = float(att_score) if att_score is not None else 100.0
+                    perf_val = float(perf_score) if perf_score is not None else 0.0
+                    info = {
+                        "id": str(m_id),
+                        "ign": str(ign or "").strip(),
+                        "role": str(role or "DPS").strip() or "DPS",
+                        "score": round((att_val + perf_val) / 2.0),
+                    }
+                    c_ign = sheets.clean_pilot_name(info["ign"]).strip().lower()
+                    if c_ign:
+                        by_clean[c_ign] = info
+                        norm_ign = sheets.normalize_ign_string(c_ign)
+                        if norm_ign:
+                            by_norm[norm_ign] = info
+                    for p_alias in (prev_igns or []):
+                        cp = sheets.clean_pilot_name(str(p_alias or "")).strip().lower()
+                        if cp and cp not in by_clean:
+                            by_clean[cp] = info
+                            np_alias = sheets.normalize_ign_string(cp)
+                            if np_alias and np_alias not in by_norm:
+                                by_norm[np_alias] = info
+
+                def _resolve_member(raw_token: str) -> Optional[Dict[str, Any]]:
+                    if not raw_token:
+                        return None
+                    for candidate in str(raw_token).split("/"):
+                        stripped = candidate.replace("👑", "").replace("⭐", "").strip()
+                        if not stripped:
+                            continue
+                        clean_cand = sheets.clean_pilot_name(stripped).strip().lower()
+                        if clean_cand in by_clean:
+                            return by_clean[clean_cand]
+                        no_tick = clean_cand.lstrip("`").strip()
+                        if no_tick and no_tick in by_clean:
+                            return by_clean[no_tick]
+                        norm_cand = sheets.normalize_ign_string(no_tick or clean_cand)
+                        if norm_cand and norm_cand in by_norm:
+                            return by_norm[norm_cand]
+                    return None
+
+                slot_templates: List[Dict[str, Any]] = []
+                assigned_member_ids: Set[str] = set()
+                unmatched_names: List[Tuple[str, int, int, str]] = []
+                party_member_ids: Dict[str, Set[str]] = {}
+
+                for raid_name, raid_prefix, total_parties, raw_parties in (
+                    ("Elite Team", "elite", 12, parsed["elite_slots"]),
+                    ("Sub Team", "sub", 18, parsed["sub_slots"]),
+                ):
+                    for p_num in range(1, total_parties + 1):
+                        p_key = f"{raid_prefix}-party-{p_num}"
+                        party_member_ids[p_key] = set()
+                        raw_list = raw_parties.get(p_num, [])
+                        for slot_idx in range(1, 6):
+                            raw_name = raw_list[slot_idx - 1] if slot_idx <= len(raw_list) else ""
+                            matched = _resolve_member(raw_name) if raw_name else None
+                            if raw_name and not matched:
+                                unmatched_names.append((raid_name, p_num, slot_idx, raw_name))
+                            if matched and matched["id"] in assigned_member_ids:
+                                logger.warning(
+                                    f"[Lineup Mirror] Duplicate assignment for {matched['ign']} at {raid_name} P{p_num}S{slot_idx}; leaving duplicate slot vacant."
+                                )
+                                matched = None
+                            if matched:
+                                assigned_member_ids.add(matched["id"])
+                                party_member_ids[p_key].add(matched["id"])
+
+                            default_req_role = (
+                                "Healer" if slot_idx == 1 else
+                                "All-Rounder" if slot_idx == 2 else
+                                "Support" if slot_idx == 3 else
+                                "DPS"
+                            )
+                            slot_templates.append({
+                                "raid_name": raid_name,
+                                "party_number": p_num,
+                                "slot_number": slot_idx,
+                                "required_role": matched["role"] if matched else default_req_role,
+                                "member_id": matched["id"] if matched else None,
+                                "assigned_role": matched["role"] if matched else None,
+                                "locked": False,
+                                "score": matched["score"] if matched else None,
+                            })
+
+                elite_filled = sum(1 for s in slot_templates if s["raid_name"] == "Elite Team" and s["member_id"])
+                sub_filled = sum(1 for s in slot_templates if s["raid_name"] == "Sub Team" and s["member_id"])
+
+                if len(assigned_member_ids) < 30:
+                    logger.warning(
+                        f"[Lineup Mirror] Aborting mirror write: only {len(assigned_member_ids)} matched members (< 30 safety floor)."
+                    )
+                    return {
+                        "success": False,
+                        "status": "aborted_under_threshold",
+                        "assigned_count": len(assigned_member_ids),
+                        "elite_filled": elite_filled,
+                        "sub_filled": sub_filled,
+                        "unmatched": unmatched_names,
+                    }
+
+                raid_leaders_meta: Dict[str, str] = {}
+                for group_id, raw_leader in parsed["raid_leaders"].items():
+                    m = _resolve_member(raw_leader)
+                    if m:
+                        raid_leaders_meta[group_id] = m["id"]
+
+                party_leaders_meta: Dict[str, str] = {}
+                for p_key, raw_leader in parsed["inline_party_leaders"].items():
+                    m = _resolve_member(raw_leader)
+                    if m and m["id"] in party_member_ids.get(p_key, set()):
+                        party_leaders_meta[p_key] = m["id"]
+                for p_key, raw_leader in parsed["card_party_leaders"].items():
+                    if p_key in party_leaders_meta:
+                        continue
+                    m = _resolve_member(raw_leader)
+                    if m and m["id"] in party_member_ids.get(p_key, set()):
+                        party_leaders_meta[p_key] = m["id"]
+
+                party_names_meta = parsed["party_names"]
+
+                # Select active & upcoming events in next 14 days (plus fallback to latest GL & WOE)
+                cur.execute(
+                    """
+                    SELECT id, name, type::text, starts_at
+                    FROM public.events
+                    WHERE guild_id = %s
+                      AND starts_at >= (now() - interval '4 hours')
+                      AND starts_at <= (now() + interval '14 days')
+                    ORDER BY starts_at ASC
+                    """,
+                    (resolved_gid,),
+                )
+                upcoming_events = list(cur.fetchall() or [])
+
+                def _event_war_mode(ev_name: str, ev_type: str) -> str:
+                    nl = (ev_name or "").lower()
+                    tl = (ev_type or "").lower()
+                    if tl == "woe" or "emperium" in tl or "siege" in nl or "woe" in nl:
+                        return "WOE"
+                    return "GL"
+
+                target_events: List[Tuple[str, str, str, Any]] = [
+                    (str(r[0]), str(r[1] or ""), str(r[2] or ""), r[3]) for r in upcoming_events
+                ]
+                seen_ev_ids = {e[0] for e in target_events}
+
+                for needed_mode in ("GL", "WOE"):
+                    if not any(_event_war_mode(e[1], e[2]) == needed_mode for e in target_events):
+                        cur.execute(
+                            """
+                            SELECT id, name, type::text, starts_at
+                            FROM public.events
+                            WHERE guild_id = %s
+                            ORDER BY starts_at DESC
+                            LIMIT 15
+                            """,
+                            (resolved_gid,),
+                        )
+                        for eid, ename, etype, estarts in (cur.fetchall() or []):
+                            eid_s = str(eid)
+                            if eid_s not in seen_ev_ids and _event_war_mode(str(ename or ""), str(etype or "")) == needed_mode:
+                                target_events.append((eid_s, str(ename or ""), str(etype or ""), estarts))
+                                seen_ev_ids.add(eid_s)
+                                break
+
+                if not target_events:
+                    return {"success": False, "status": "no_events", "error": "No target events found in public.events"}
+
+                primary_event_id = target_events[0][0]
+                fingerprint_payload = {
+                    "primary_event_id": primary_event_id,
+                    "target_event_ids": sorted(e[0] for e in target_events),
+                    "slots": [
+                        [s["raid_name"], s["party_number"], s["slot_number"], s["member_id"]]
+                        for s in slot_templates
+                    ],
+                    "raid_leaders": raid_leaders_meta,
+                    "party_leaders": party_leaders_meta,
+                    "party_names": party_names_meta,
+                }
+                fingerprint = hashlib.sha256(
+                    json.dumps(fingerprint_payload, sort_keys=True).encode("utf-8")
+                ).hexdigest()
+
+                cur.execute(
+                    "SELECT value FROM public.guild_settings WHERE key = 'lineup_mirror_sha256' LIMIT 1"
+                )
+                prev_sha_row = cur.fetchone()
+                prev_sha = str(prev_sha_row[0]).strip() if prev_sha_row and prev_sha_row[0] else ""
+
+                if not force and prev_sha == fingerprint:
+                    return {
+                        "success": True,
+                        "status": "in_sync",
+                        "changed": False,
+                        "dry_run": dry_run,
+                        "fingerprint": fingerprint,
+                        "assigned_count": len(assigned_member_ids),
+                        "elite_filled": elite_filled,
+                        "sub_filled": sub_filled,
+                        "primary_event_id": primary_event_id,
+                        "target_event_count": len(target_events),
+                        "unmatched": unmatched_names,
+                    }
+
+                if dry_run:
+                    return {
+                        "success": True,
+                        "status": "drift_detected",
+                        "changed": True,
+                        "dry_run": True,
+                        "fingerprint": fingerprint,
+                        "assigned_count": len(assigned_member_ids),
+                        "elite_filled": elite_filled,
+                        "sub_filled": sub_filled,
+                        "primary_event_id": primary_event_id,
+                        "target_event_count": len(target_events),
+                        "raid_leaders_count": len(raid_leaders_meta),
+                        "party_leaders_count": len(party_leaders_meta),
+                        "unmatched": unmatched_names,
+                    }
+
+            # Apply atomic upsert across target events + guild_settings fingerprint
+            now_utc = datetime.now(timezone.utc)
+            now_iso = now_utc.isoformat()
+            synced_rosters: List[str] = []
+
+            with conn:
+                with conn.cursor() as cur:
+                    for idx, (ev_id, ev_name, ev_type, _) in enumerate(target_events):
+                        ev_mode = _event_war_mode(ev_name, ev_type)
+                        # Primary nearest event gets newest created_at so /api/roster/current (ORDER BY created_at DESC LIMIT 1) selects it
+                        roster_created_at = (
+                            now_utc if ev_id == primary_event_id else (now_utc - timedelta(seconds=idx + 1))
+                        )
+
+                        cur.execute(
+                            "SELECT id, generated_meta FROM public.rosters WHERE event_id = %s ORDER BY created_at DESC LIMIT 1",
+                            (ev_id,),
+                        )
+                        existing_r = cur.fetchone()
+                        prev_meta = existing_r[1] if existing_r and isinstance(existing_r[1], dict) else {}
+                        prev_rev = prev_meta.get("revision")
+                        next_rev = (prev_rev + 1) if isinstance(prev_rev, int) else 1
+
+                        merged_meta = {
+                            **prev_meta,
+                            "war_mode": ev_mode,
+                            "revision": next_rev,
+                            "party_names": party_names_meta,
+                            "raid_leaders": raid_leaders_meta,
+                            "party_leaders": party_leaders_meta,
+                            "updated_at": now_iso,
+                            "synced_from_sheet": now_iso,
+                            "lineup_sha256": fingerprint,
+                        }
+
+                        if existing_r:
+                            r_id = str(existing_r[0])
+                            cur.execute(
+                                """
+                                UPDATE public.rosters
+                                SET is_approved = true,
+                                    generated_meta = %s::jsonb,
+                                    created_at = %s
+                                WHERE id = %s
+                                """,
+                                (json.dumps(merged_meta), roster_created_at, r_id),
+                            )
+                        else:
+                            cur.execute(
+                                """
+                                INSERT INTO public.rosters (event_id, name, is_approved, generated_meta, created_at)
+                                VALUES (%s, 'Official Guild Lineup', true, %s::jsonb, %s)
+                                RETURNING id
+                                """,
+                                (ev_id, json.dumps(merged_meta), roster_created_at),
+                            )
+                            r_id = str(cur.fetchone()[0])
+
+                        slot_rows_to_insert = [
+                            (
+                                r_id,
+                                s["raid_name"],
+                                s["party_number"],
+                                s["slot_number"],
+                                s["required_role"],
+                                s["member_id"],
+                                s["assigned_role"],
+                                s["locked"],
+                                s["score"],
+                            )
+                            for s in slot_templates
+                        ]
+                        cur.execute("DELETE FROM public.roster_slots WHERE roster_id = %s", (r_id,))
+                        try:
+                            from psycopg2.extras import execute_values
+                            if type(cur).__module__.startswith("psycopg2"):
+                                execute_values(
+                                    cur,
+                                    """
+                                    INSERT INTO public.roster_slots (
+                                        roster_id, raid_name, party_number, slot_number,
+                                        required_role, member_id, assigned_role, locked, score
+                                    )
+                                    VALUES %s
+                                    """,
+                                    slot_rows_to_insert,
+                                )
+                            else:
+                                raise TypeError("mock cursor")
+                        except Exception:
+                            cur.executemany(
+                                """
+                                INSERT INTO public.roster_slots (
+                                    roster_id, raid_name, party_number, slot_number,
+                                    required_role, member_id, assigned_role, locked, score
+                                )
+                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                """,
+                                slot_rows_to_insert,
+                            )
+                        synced_rosters.append(r_id)
+
+                    cur.execute(
+                        """
+                        INSERT INTO public.guild_settings (key, value)
+                        VALUES
+                            ('lineup_mirror_sha256', %s),
+                            ('lineup_mirror_synced_at', %s)
+                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                        """,
+                        (fingerprint, now_iso),
+                    )
+
+            logger.info(
+                f"✅ [Lineup Mirror] Synced Google Sheet LINEUP -> {len(synced_rosters)} upcoming roster(s) "
+                f"(Elite {elite_filled}/60, Sub {sub_filled}/90, Total {len(assigned_member_ids)})."
+            )
+            return {
+                "success": True,
+                "status": "synced",
+                "changed": True,
+                "dry_run": False,
+                "fingerprint": fingerprint,
+                "assigned_count": len(assigned_member_ids),
+                "elite_filled": elite_filled,
+                "sub_filled": sub_filled,
+                "primary_event_id": primary_event_id,
+                "target_event_count": len(target_events),
+                "roster_ids": synced_rosters,
+                "raid_leaders_count": len(raid_leaders_meta),
+                "party_leaders_count": len(party_leaders_meta),
+                "unmatched": unmatched_names,
+            }
+        except Exception as exc:
+            logger.error(f"Error mirroring Google Sheet LINEUP to Supabase: {exc}", exc_info=True)
+            return {"success": False, "status": "error", "error": str(exc)}
+        finally:
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    async def reconcile_sheet_lineup_to_sql_async(
+        self, dry_run: bool = False, force: bool = False, max_retries: int = 3
+    ) -> Dict[str, Any]:
+        """Async wrapper offloading LINEUP -> SQL mirror execution to worker thread."""
+        async with _ASYNC_RECONCILIATION_LOCK:
+            return await asyncio.to_thread(
+                self.reconcile_sheet_lineup_to_sql,
+                dry_run=dry_run,
+                force=force,
+                max_retries=max_retries,
+            )
+
 
 # Global singleton instance
 _DEFAULT_RECONCILER = RosterReconciler()
@@ -1855,11 +2489,16 @@ async def check_and_process_pending_sync_request(reconciler) -> Optional[Dict[st
     writes_enabled = getattr(config, "ENABLE_SHEETS_SYNC_WRITES", False)
     try:
         result = await reconciler.reconcile_sql_to_sheets_async(dry_run=not writes_enabled)
+        lineup_res: Dict[str, Any] = {}
+        if hasattr(reconciler, "reconcile_sheet_lineup_to_sql_async"):
+            lineup_res = await reconciler.reconcile_sheet_lineup_to_sql_async(dry_run=False, force=True)
         res_json = json.dumps({
             "status": result.get("status"),
             "active_sql_count": result.get("active_sql_count"),
             "changes_applied": result.get("changes_applied", 0),
             "discrepancies": len(result.get("planned_actions", [])),
+            "lineup_mirror_status": lineup_res.get("status"),
+            "lineup_assigned_count": lineup_res.get("assigned_count"),
         })
 
         with supabase_service.get_pg_connection() as conn:
@@ -2148,6 +2787,13 @@ async def run_periodic_reconciliation_loop(bot, interval_seconds: int = 1800):
             except Exception as auc_err:
                 logger.warning(f"Auction watchdog non-fatal error: {auc_err}")
 
+            # Piggyback lightweight SHA-256-guarded LINEUP -> Website mirror check
+            try:
+                if hasattr(reconciler, "reconcile_sheet_lineup_to_sql_async"):
+                    await reconciler.reconcile_sheet_lineup_to_sql_async(dry_run=False, force=False)
+            except Exception as lineup_err:
+                logger.warning(f"Periodic LINEUP mirror check non-fatal error: {lineup_err}")
+
             if discrepancies:
                 try:
                     import services.alert_service as alert_svc
@@ -2249,3 +2895,38 @@ async def run_on_demand_sync_listener(bot, poll_interval_seconds: int = 15):
         except Exception as e:
             logger.debug(f"Error in on-demand sync check: {e}")
         await asyncio.sleep(poll_interval_seconds)
+
+
+async def run_war_window_lineup_mirror_loop(
+    bot, step_minutes: int = 5, idle_poll_seconds: int = 60
+):
+    """
+    War-Night Window LINEUP -> Website mirror loop.
+    Active only on Tuesday, Thursday, and Sunday between 8:45 PM and 10:15 PM GMT+8 (Asia/Manila),
+    firing every `step_minutes` (default 5 min, hitting exact 9:30 PM and 10:00 PM clock marks)
+    with SHA-256 change detection so unchanged reads perform zero SQL writes.
+    Completely idle (zero Google Sheets API calls) outside war windows.
+    """
+    await bot.wait_until_ready()
+    logger.info(
+        f"Started war-window LINEUP mirror loop (Tue/Thu/Sun 20:45-22:15 GMT+8, step={step_minutes}m)."
+    )
+    reconciler = get_roster_reconciler()
+    while not bot.is_closed():
+        try:
+            now_utc = datetime.now(timezone.utc)
+            if is_war_lineup_mirror_window(now_utc):
+                res = await reconciler.reconcile_sheet_lineup_to_sql_async(dry_run=False, force=False)
+                logger.info(
+                    f"[War-Window Lineup Mirror] status={res.get('status')}, "
+                    f"changed={res.get('changed')}, assigned={res.get('assigned_count')}"
+                )
+                sleep_sec = seconds_until_next_war_mirror_tick(
+                    datetime.now(timezone.utc), step_minutes=step_minutes
+                )
+                await asyncio.sleep(sleep_sec)
+            else:
+                await asyncio.sleep(idle_poll_seconds)
+        except Exception as exc:
+            logger.warning(f"[War-Window Lineup Mirror] loop error: {exc}")
+            await asyncio.sleep(idle_poll_seconds)

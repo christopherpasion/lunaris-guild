@@ -723,6 +723,7 @@ export function LunarisCommandCenter({
         guildMembers={guildMembers}
         benchmarks={classBenchmarks}
         rosters={rosters}
+        partyNamesMeta={partyNamesMeta}
         raidLeadersByGroup={raidLeadersByGroup}
         warMode={warMode}
         isLoadingMemberData={membersLoadState === "idle" || membersLoadState === "loading"}
@@ -761,6 +762,7 @@ export function LunarisCommandCenter({
         guildMembers={guildMembers}
         benchmarks={classBenchmarks}
         rosters={rosters}
+        partyNamesMeta={partyNamesMeta}
         raidLeadersByGroup={raidLeadersByGroup}
         warMode={warMode}
         onSignOut={handleSignOut}

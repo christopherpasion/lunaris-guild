@@ -518,6 +518,7 @@ export function RosterView({
   const [rightSidebarTab, setRightSidebarTab] = useState<"bench" | "flagged" | "ult">("bench");
   const [isCompactSlots, setIsCompactSlots] = useState<boolean>(true);
   const [showSlotBuilds, setShowSlotBuilds] = useState<boolean>(false);
+  const [isSyncingFromSheet, setIsSyncingFromSheet] = useState<boolean>(false);
   const [teamViewFilter, setTeamViewFilter] = useState<"all" | "elite" | "sub">("all");
   const [rosterZoom, setRosterZoom] = useState<number>(100);
   const [isFitZoom, setIsFitZoom] = useState<boolean>(true);
@@ -612,6 +613,53 @@ export function RosterView({
       return next;
     });
   }, []);
+
+  const handleSyncFromGoogleSheet = useCallback(async () => {
+    if (isSyncingFromSheet) return;
+    setIsSyncingFromSheet(true);
+    try {
+      const triggerRes = await fetch("/api/admin/roster/export-sheets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+      });
+      const triggerData = await triggerRes.json().catch(() => ({}));
+      if (!triggerRes.ok || !triggerData?.success) {
+        throw new Error(triggerData?.error || "Failed to request Google Sheets sync.");
+      }
+      const requestedAt = typeof triggerData.requestedAt === "string" ? triggerData.requestedAt : "";
+      let finished = false;
+      for (let attempt = 0; attempt < 15; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const pollRes = await fetch("/api/admin/roster/export-sheets", { cache: "no-store" });
+        if (!pollRes.ok) continue;
+        const pollData = await pollRes.json().catch(() => null);
+        const st = pollData?.syncState;
+        if (st && st.status === "completed" && (!requestedAt || !st.completedAt || st.completedAt >= requestedAt)) {
+          finished = true;
+          break;
+        }
+        if (st && st.status === "error") {
+          throw new Error(st?.result?.error || "Google Sheets sync reported an error.");
+        }
+      }
+      setIsRosterDirty(false);
+      await onSyncFromSupabase?.(selectedEventIdRef.current || undefined);
+      setRosterFeedback({
+        type: "success",
+        message: finished
+          ? "Mirrored latest lineup from Google Sheets."
+          : "Sync queued — reloaded latest roster snapshot."
+      });
+      setTimeout(() => setRosterFeedback((f) => (f?.type === "success" ? null : f)), 4000);
+    } catch (err: any) {
+      setRosterFeedback({
+        type: "error",
+        message: err?.message || "Failed to sync lineup from Google Sheets."
+      });
+    } finally {
+      setIsSyncingFromSheet(false);
+    }
+  }, [isSyncingFromSheet, onSyncFromSupabase]);
 
   const handleChangeRosterZoom = useCallback(
     (nextZoomOrDelta: number, isAbsolute = false) => {
@@ -2278,6 +2326,18 @@ export function RosterView({
               </button>
 
               <button
+                type="button"
+                data-testid="roster-sync-sheet-compact"
+                disabled={isSyncingFromSheet}
+                onClick={() => void handleSyncFromGoogleSheet()}
+                title="Pull latest lineup immediately from Google Sheets LINEUP tab"
+                className="inline-flex h-8 items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 text-[11px] font-semibold text-slate-300 transition hover:border-emerald-500/50 hover:text-emerald-200 active:scale-95 disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw className={cx("h-3 w-3", isSyncingFromSheet && "animate-spin text-emerald-400")} />
+                <span>{isSyncingFromSheet ? "Syncing..." : "Sync Sheet"}</span>
+              </button>
+
+              <button
                 onClick={handleToggleGlobalLock}
                 className="inline-flex h-8 items-center gap-1.5 border border-slate-700 bg-slate-950 px-2 sm:px-2.5 text-xs text-slate-200 transition hover:border-slate-500 active:scale-95 shrink-0"
                 type="button"
@@ -2462,6 +2522,18 @@ export function RosterView({
                     )}
                   >
                     Builds
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="roster-sync-sheet"
+                    disabled={isSyncingFromSheet}
+                    onClick={() => void handleSyncFromGoogleSheet()}
+                    title="Pull latest lineup immediately from Google Sheets LINEUP tab"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 text-xs font-semibold text-slate-300 transition hover:border-emerald-500/50 hover:text-emerald-200 active:scale-95 disabled:opacity-50 shrink-0"
+                  >
+                    <RefreshCw className={cx("h-3 w-3", isSyncingFromSheet && "animate-spin text-emerald-400")} />
+                    <span>{isSyncingFromSheet ? "Syncing..." : "Sync Sheet"}</span>
                   </button>
                   {/* Clean Upper-Left Multi-Officer Presence Indicator */}
                   {activeOfficers.length > 0 && (
