@@ -503,19 +503,7 @@ export function RosterView({
   const [focusedSlot, setFocusedSlot] = useState<{ raidId: string; partyId: string; slotId: string } | null>(null);
   const [rosterSearch, setRosterSearch] = useState("");
   const [benchSearch, setBenchSearch] = useState("");
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia("(min-width: 1024px)");
-    const handleChange = (e: MediaQueryListEvent) => {
-      setIsSidebarOpen(e.matches);
-    };
-    if (typeof mql.addEventListener === "function") {
-      mql.addEventListener("change", handleChange);
-      return () => mql.removeEventListener("change", handleChange);
-    }
-  }, []);
+  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isSavingRoster, setIsSavingRoster] = useState(false);
   const [rosterSaveSuccess, setRosterSaveSuccess] = useState(false);
   const [rosterFeedback, setRosterFeedback] = useState<{
@@ -531,42 +519,101 @@ export function RosterView({
   const [isCompactSlots, setIsCompactSlots] = useState<boolean>(true);
   const [teamViewFilter, setTeamViewFilter] = useState<"all" | "elite" | "sub">("all");
   const [rosterZoom, setRosterZoom] = useState<number>(100);
+  const [isFitZoom, setIsFitZoom] = useState<boolean>(true);
+  const [fitZoom, setFitZoom] = useState<number>(100);
+  const boardViewportRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const savedTeam = localStorage.getItem("lunaris.roster.teamFilter.v1");
+      const savedTeam = localStorage.getItem("lunaris.roster.teamFilter.v2");
       if (savedTeam === "all" || savedTeam === "elite" || savedTeam === "sub") {
         setTeamViewFilter(savedTeam);
       }
-      const savedZoom = Number(localStorage.getItem("lunaris.roster.zoom.v1"));
-      if (!Number.isNaN(savedZoom) && savedZoom >= 55 && savedZoom <= 125) {
+      const savedFit = localStorage.getItem("lunaris.roster.fitZoom.v2");
+      if (savedFit === "false") {
+        setIsFitZoom(false);
+      }
+      const savedZoom = Number(localStorage.getItem("lunaris.roster.zoom.v2"));
+      if (!Number.isNaN(savedZoom) && savedZoom >= 50 && savedZoom <= 125) {
         setRosterZoom(Math.round(savedZoom));
       }
     } catch {}
   }, []);
 
+  const naturalBoardWidth = useMemo(() => {
+    if (teamViewFilter === "all") {
+      return currentWarMode === "WOE" ? 1784 : 1976;
+    }
+    if (teamViewFilter === "elite") {
+      return currentWarMode === "WOE" ? 1308 : 984;
+    }
+    return 1308;
+  }, [teamViewFilter, currentWarMode]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const el = boardViewportRef.current;
+    if (!el) return;
+
+    const recomputeFit = () => {
+      const vw = el.clientWidth || window.innerWidth;
+      if (vw < 1024) {
+        setFitZoom(100);
+        return;
+      }
+      const nextFit = Math.max(50, Math.min(100, Math.floor(((vw - 8) / naturalBoardWidth) * 100)));
+      setFitZoom(nextFit);
+    };
+
+    recomputeFit();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(recomputeFit);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", recomputeFit);
+    return () => window.removeEventListener("resize", recomputeFit);
+  }, [naturalBoardWidth, isSidebarOpen]);
+
+  const effectiveZoom = isFitZoom ? fitZoom : rosterZoom;
+
   const handleChangeTeamFilter = useCallback((nextFilter: "all" | "elite" | "sub") => {
     setTeamViewFilter(nextFilter);
     if (typeof window !== "undefined") {
       try {
-        localStorage.setItem("lunaris.roster.teamFilter.v1", nextFilter);
+        localStorage.setItem("lunaris.roster.teamFilter.v2", nextFilter);
       } catch {}
     }
   }, []);
 
-  const handleChangeRosterZoom = useCallback((nextZoomOrDelta: number, isAbsolute = false) => {
-    setRosterZoom((prev) => {
-      const raw = isAbsolute ? nextZoomOrDelta : prev + nextZoomOrDelta;
-      const clamped = Math.max(55, Math.min(125, Math.round(raw)));
-      if (typeof window !== "undefined") {
-        try {
-          localStorage.setItem("lunaris.roster.zoom.v1", String(clamped));
-        } catch {}
-      }
-      return clamped;
-    });
+  const handleEnableFitZoom = useCallback(() => {
+    setIsFitZoom(true);
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem("lunaris.roster.fitZoom.v2", "true");
+      } catch {}
+    }
   }, []);
+
+  const handleChangeRosterZoom = useCallback(
+    (nextZoomOrDelta: number, isAbsolute = false) => {
+      setIsFitZoom(false);
+      setRosterZoom((prev) => {
+        const base = isFitZoom ? fitZoom : prev;
+        const raw = isAbsolute ? nextZoomOrDelta : base + nextZoomOrDelta;
+        const clamped = Math.max(50, Math.min(125, Math.round(raw)));
+        if (typeof window !== "undefined") {
+          try {
+            localStorage.setItem("lunaris.roster.fitZoom.v2", "false");
+            localStorage.setItem("lunaris.roster.zoom.v2", String(clamped));
+          } catch {}
+        }
+        return clamped;
+      });
+    },
+    [isFitZoom, fitZoom]
+  );
 
   const handleToggleGlobalLock = () => {
     if (rosterLocked) {
@@ -2156,7 +2203,7 @@ export function RosterView({
                   type="button"
                   aria-label="Zoom out roster"
                   title="Zoom out"
-                  disabled={rosterZoom <= 55}
+                  disabled={effectiveZoom <= 50}
                   onClick={() => handleChangeRosterZoom(-10)}
                   className="h-full px-2 font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 transition"
                 >
@@ -2169,17 +2216,31 @@ export function RosterView({
                   onClick={() => handleChangeRosterZoom(100, true)}
                   className="h-full border-x border-slate-800 px-2 font-mono text-[11px] tabular-nums text-slate-200 hover:bg-slate-900 hover:text-amber-300 transition"
                 >
-                  {rosterZoom}%
+                  {effectiveZoom}%
                 </button>
                 <button
                   type="button"
                   aria-label="Zoom in roster"
                   title="Zoom in"
-                  disabled={rosterZoom >= 125}
+                  disabled={effectiveZoom >= 125}
                   onClick={() => handleChangeRosterZoom(10)}
                   className="h-full px-2 font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 transition"
                 >
                   +
+                </button>
+                <button
+                  type="button"
+                  aria-label="Fit roster to screen"
+                  title="Auto-fit lineup width to screen"
+                  onClick={handleEnableFitZoom}
+                  className={cx(
+                    "h-full border-l border-slate-800 px-2 text-[11px] font-semibold transition",
+                    isFitZoom
+                      ? "bg-blue-500/20 text-blue-200"
+                      : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                  )}
+                >
+                  Fit
                 </button>
               </div>
 
@@ -2313,7 +2374,7 @@ export function RosterView({
                       type="button"
                       aria-label="Zoom out roster"
                       title="Zoom out"
-                      disabled={rosterZoom <= 55}
+                      disabled={effectiveZoom <= 50}
                       onClick={() => handleChangeRosterZoom(-10)}
                       className="h-full px-2.5 font-bold text-slate-300 hover:bg-slate-800 hover:text-white rounded-l-lg disabled:opacity-35 transition"
                     >
@@ -2326,17 +2387,31 @@ export function RosterView({
                       onClick={() => handleChangeRosterZoom(100, true)}
                       className="h-full border-x border-slate-700/80 px-2 font-mono text-[11px] tabular-nums text-slate-200 hover:bg-slate-800 hover:text-amber-300 transition"
                     >
-                      {rosterZoom}%
+                      {effectiveZoom}%
                     </button>
                     <button
                       type="button"
                       aria-label="Zoom in roster"
                       title="Zoom in"
-                      disabled={rosterZoom >= 125}
+                      disabled={effectiveZoom >= 125}
                       onClick={() => handleChangeRosterZoom(10)}
-                      className="h-full px-2.5 font-bold text-slate-300 hover:bg-slate-800 hover:text-white rounded-r-lg disabled:opacity-35 transition"
+                      className="h-full px-2.5 font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 transition"
                     >
                       +
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Fit roster to screen"
+                      title="Auto-fit lineup width to screen"
+                      onClick={handleEnableFitZoom}
+                      className={cx(
+                        "h-full border-l border-slate-700/80 px-2.5 text-[11px] font-semibold rounded-r-lg transition",
+                        isFitZoom
+                          ? "bg-blue-500/20 text-blue-200"
+                          : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                      )}
+                    >
+                      Fit
                     </button>
                   </div>
                   {/* Clean Upper-Left Multi-Officer Presence Indicator */}
@@ -2581,35 +2656,43 @@ export function RosterView({
       ) : null}
 
       <div className={`grid items-start gap-4 ${isSidebarOpen ? "lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"}`}>
-        <div className="min-w-0 overflow-x-auto pb-2">
-          <div
-            data-testid="roster-zoom-board"
-            style={rosterZoom !== 100 ? { zoom: rosterZoom / 100 } : undefined}
-            className="space-y-4"
-          >
-          {rosters
-            .filter((raid) => {
+        <div ref={boardViewportRef} className="min-w-0 overflow-x-auto pb-2">
+          {(() => {
+            const visibleRosters = rosters.filter((raid) => {
               if (teamViewFilter === "all") return true;
               if (matchedAssignedSlot?.raidId === raid.id) return true;
               const isEliteRaid = raid.name === "Elite Team";
               return teamViewFilter === "elite" ? isEliteRaid : !isEliteRaid;
-            })
-            .map((raid) => {
-            const isElite = raid.name === "Elite Team";
-            const tacticalGroups = getTacticalRaidGroups(currentWarMode, isElite, raid.parties.length);
+            });
+            const isSideBySideAll = visibleRosters.length >= 2;
 
             return (
               <div
-                key={raid.id}
+                data-testid="roster-zoom-board"
+                style={effectiveZoom !== 100 ? { zoom: effectiveZoom / 100 } : undefined}
                 className={cx(
-                  isCompactSlots
-                    ? "space-y-2 sm:space-y-2.5 rounded-xl border p-2 sm:p-3 shadow-sm transition-colors"
-                    : "space-y-2.5 sm:space-y-4 rounded-xl border p-2 sm:p-4 shadow-sm transition-colors",
-                  isElite
-                    ? "border-amber-500/40 bg-gradient-to-b from-amber-950/20 via-slate-950/60 to-slate-950/80 shadow-[0_0_25px_rgba(245,158,11,0.06)]"
-                    : "border-cyan-500/40 bg-gradient-to-b from-cyan-950/20 via-slate-950/60 to-slate-950/80 shadow-[0_0_25px_rgba(6,182,212,0.06)]"
+                  "w-full lg:w-max",
+                  isSideBySideAll
+                    ? "grid grid-cols-1 lg:grid-cols-[max-content_max-content] items-start gap-3"
+                    : "space-y-4"
                 )}
               >
+                {visibleRosters.map((raid) => {
+                  const isElite = raid.name === "Elite Team";
+                  const tacticalGroups = getTacticalRaidGroups(currentWarMode, isElite, raid.parties.length);
+
+                  return (
+                    <div
+                      key={raid.id}
+                      className={cx(
+                        isCompactSlots
+                          ? "space-y-2 rounded-xl border p-2 sm:p-2.5 shadow-sm transition-colors min-w-0"
+                          : "space-y-2.5 sm:space-y-4 rounded-xl border p-2 sm:p-4 shadow-sm transition-colors min-w-0",
+                        isElite
+                          ? "border-amber-500/40 bg-gradient-to-b from-amber-950/20 via-slate-950/60 to-slate-950/80 shadow-[0_0_25px_rgba(245,158,11,0.06)]"
+                          : "border-cyan-500/40 bg-gradient-to-b from-cyan-950/20 via-slate-950/60 to-slate-950/80 shadow-[0_0_25px_rgba(6,182,212,0.06)]"
+                      )}
+                    >
                 <div
                   className={cx(
                     "border-b pb-3 flex flex-wrap items-center justify-between gap-3",
@@ -2788,12 +2871,20 @@ export function RosterView({
 
                       <div
                         className={cx(
-                          isCompactSlots ? "grid gap-1.5 sm:gap-2 p-1.5 sm:p-2.5" : "grid gap-2 sm:gap-4 p-1.5 sm:p-4",
-                          groupParties.length === 3
-                            ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
-                            : groupParties.length === 4
-                              ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
-                              : "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6"
+                          isCompactSlots ? "grid gap-1.5 p-1.5 sm:p-2" : "grid gap-2 sm:gap-3 p-1.5 sm:p-3",
+                          isSideBySideAll
+                            ? isElite && currentWarMode === "WOE"
+                              ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-[repeat(3,184px)]"
+                              : groupParties.length === 3
+                                ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-[repeat(3,184px)]"
+                                : groupParties.length === 4
+                                  ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-[repeat(4,184px)]"
+                                  : "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-[repeat(6,184px)]"
+                            : groupParties.length === 3
+                              ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-[repeat(3,230px)]"
+                              : groupParties.length === 4
+                                ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-[repeat(4,230px)]"
+                                : "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-[repeat(6,205px)]"
                         )}
                       >
                         {groupParties.map((party) => {
@@ -3084,7 +3175,9 @@ export function RosterView({
               </div>
             );
           })}
-          </div>
+              </div>
+            );
+          })()}
         </div>
 
         {isSidebarOpen ? (
