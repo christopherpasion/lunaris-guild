@@ -790,7 +790,11 @@ export function LunarisCommandCenter({
         onViewAsMember={(ign) => setViewingAsMemberIgn(ign)}
         guildMembers={guildMembers}
       />
-      <div className="mx-auto w-full max-w-[1800px] min-w-0 px-3 py-4 sm:px-4 sm:py-5 md:px-6">
+      <div
+        className={`mx-auto w-full min-w-0 px-3 py-4 sm:px-4 sm:py-5 md:px-6 ${
+          activeView === "roster" ? "max-w-none" : "max-w-[1800px]"
+        }`}
+      >
         {activeView === "dashboard" ? (
           <DashboardView
             rosters={rosters}

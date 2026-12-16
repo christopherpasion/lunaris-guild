@@ -529,6 +529,44 @@ export function RosterView({
   const [detailMember, setDetailMember] = useState<Member | null>(null);
   const [rightSidebarTab, setRightSidebarTab] = useState<"bench" | "flagged" | "ult">("bench");
   const [isCompactSlots, setIsCompactSlots] = useState<boolean>(true);
+  const [teamViewFilter, setTeamViewFilter] = useState<"all" | "elite" | "sub">("all");
+  const [rosterZoom, setRosterZoom] = useState<number>(100);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const savedTeam = localStorage.getItem("lunaris.roster.teamFilter.v1");
+      if (savedTeam === "all" || savedTeam === "elite" || savedTeam === "sub") {
+        setTeamViewFilter(savedTeam);
+      }
+      const savedZoom = Number(localStorage.getItem("lunaris.roster.zoom.v1"));
+      if (!Number.isNaN(savedZoom) && savedZoom >= 55 && savedZoom <= 125) {
+        setRosterZoom(Math.round(savedZoom));
+      }
+    } catch {}
+  }, []);
+
+  const handleChangeTeamFilter = useCallback((nextFilter: "all" | "elite" | "sub") => {
+    setTeamViewFilter(nextFilter);
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem("lunaris.roster.teamFilter.v1", nextFilter);
+      } catch {}
+    }
+  }, []);
+
+  const handleChangeRosterZoom = useCallback((nextZoomOrDelta: number, isAbsolute = false) => {
+    setRosterZoom((prev) => {
+      const raw = isAbsolute ? nextZoomOrDelta : prev + nextZoomOrDelta;
+      const clamped = Math.max(55, Math.min(125, Math.round(raw)));
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem("lunaris.roster.zoom.v1", String(clamped));
+        } catch {}
+      }
+      return clamped;
+    });
+  }, []);
 
   const handleToggleGlobalLock = () => {
     if (rosterLocked) {
@@ -2085,6 +2123,66 @@ export function RosterView({
                 </button>
               </div>
 
+              <div
+                data-testid="roster-team-filter-compact"
+                className="inline-flex rounded border border-slate-700 bg-slate-900 p-0.5 text-xs font-semibold shrink-0"
+              >
+                {(["all", "elite", "sub"] as const).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => handleChangeTeamFilter(key)}
+                    className={cx(
+                      "px-2 py-1 rounded transition text-[11px] capitalize active:scale-95",
+                      teamViewFilter === key
+                        ? key === "elite"
+                          ? "bg-amber-500/25 text-amber-200 font-bold border border-amber-500/40"
+                          : key === "sub"
+                            ? "bg-cyan-500/25 text-cyan-200 font-bold border border-cyan-500/40"
+                            : "bg-blue-500/25 text-blue-200 font-bold border border-blue-500/40"
+                        : "text-slate-400 hover:text-slate-200"
+                    )}
+                  >
+                    {key}
+                  </button>
+                ))}
+              </div>
+
+              <div
+                data-testid="roster-zoom-controls-compact"
+                className="hidden sm:inline-flex h-8 items-center rounded border border-slate-700 bg-slate-950 text-xs text-slate-200 shrink-0"
+              >
+                <button
+                  type="button"
+                  aria-label="Zoom out roster"
+                  title="Zoom out"
+                  disabled={rosterZoom <= 55}
+                  onClick={() => handleChangeRosterZoom(-10)}
+                  className="h-full px-2 font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 transition"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset roster zoom"
+                  title="Click to reset zoom to 100%"
+                  onClick={() => handleChangeRosterZoom(100, true)}
+                  className="h-full border-x border-slate-800 px-2 font-mono text-[11px] tabular-nums text-slate-200 hover:bg-slate-900 hover:text-amber-300 transition"
+                >
+                  {rosterZoom}%
+                </button>
+                <button
+                  type="button"
+                  aria-label="Zoom in roster"
+                  title="Zoom in"
+                  disabled={rosterZoom >= 125}
+                  onClick={() => handleChangeRosterZoom(10)}
+                  className="h-full px-2 font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 transition"
+                >
+                  +
+                </button>
+              </div>
+
               <button
                 onClick={handleToggleGlobalLock}
                 className="inline-flex h-8 items-center gap-1.5 border border-slate-700 bg-slate-950 px-2 sm:px-2.5 text-xs text-slate-200 transition hover:border-slate-500 active:scale-95 shrink-0"
@@ -2179,6 +2277,66 @@ export function RosterView({
                     >
                       <span className="hidden sm:inline">Siege / WOE (Sun)</span>
                       <span className="sm:hidden font-bold">WOE</span>
+                    </button>
+                  </div>
+
+                  <div
+                    data-testid="roster-team-filter"
+                    className="inline-flex rounded-lg border border-slate-700 bg-slate-900/90 p-0.5 text-xs font-medium"
+                  >
+                    {(["all", "elite", "sub"] as const).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => handleChangeTeamFilter(key)}
+                        className={cx(
+                          "inline-flex items-center rounded-md px-2.5 py-1 transition text-xs capitalize active:scale-95",
+                          teamViewFilter === key
+                            ? key === "elite"
+                              ? "bg-amber-500/20 text-amber-200 border border-amber-500/40 shadow-sm font-semibold"
+                              : key === "sub"
+                                ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 shadow-sm font-semibold"
+                                : "bg-blue-500/20 text-blue-200 border border-blue-500/40 shadow-sm font-semibold"
+                            : "text-slate-400 hover:text-slate-200"
+                        )}
+                      >
+                        {key}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div
+                    data-testid="roster-zoom-controls"
+                    className="hidden sm:inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-900/90 text-xs text-slate-200"
+                  >
+                    <button
+                      type="button"
+                      aria-label="Zoom out roster"
+                      title="Zoom out"
+                      disabled={rosterZoom <= 55}
+                      onClick={() => handleChangeRosterZoom(-10)}
+                      className="h-full px-2.5 font-bold text-slate-300 hover:bg-slate-800 hover:text-white rounded-l-lg disabled:opacity-35 transition"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Reset roster zoom"
+                      title="Click to reset zoom to 100%"
+                      onClick={() => handleChangeRosterZoom(100, true)}
+                      className="h-full border-x border-slate-700/80 px-2 font-mono text-[11px] tabular-nums text-slate-200 hover:bg-slate-800 hover:text-amber-300 transition"
+                    >
+                      {rosterZoom}%
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Zoom in roster"
+                      title="Zoom in"
+                      disabled={rosterZoom >= 125}
+                      onClick={() => handleChangeRosterZoom(10)}
+                      className="h-full px-2.5 font-bold text-slate-300 hover:bg-slate-800 hover:text-white rounded-r-lg disabled:opacity-35 transition"
+                    >
+                      +
                     </button>
                   </div>
                   {/* Clean Upper-Left Multi-Officer Presence Indicator */}
@@ -2422,9 +2580,21 @@ export function RosterView({
         </div>
       ) : null}
 
-      <div className={`grid max-h-[74vh] gap-5 overflow-y-auto pr-1 ${isSidebarOpen ? "lg:grid-cols-[1fr_300px] xl:grid-cols-[1fr_320px] 2xl:grid-cols-[1fr_340px]" : "grid-cols-1"}`}>
-        <div className="space-y-6">
-          {rosters.map((raid) => {
+      <div className={`grid items-start gap-4 ${isSidebarOpen ? "lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"}`}>
+        <div className="min-w-0 overflow-x-auto pb-2">
+          <div
+            data-testid="roster-zoom-board"
+            style={rosterZoom !== 100 ? { zoom: rosterZoom / 100 } : undefined}
+            className="space-y-4"
+          >
+          {rosters
+            .filter((raid) => {
+              if (teamViewFilter === "all") return true;
+              if (matchedAssignedSlot?.raidId === raid.id) return true;
+              const isEliteRaid = raid.name === "Elite Team";
+              return teamViewFilter === "elite" ? isEliteRaid : !isEliteRaid;
+            })
+            .map((raid) => {
             const isElite = raid.name === "Elite Team";
             const tacticalGroups = getTacticalRaidGroups(currentWarMode, isElite, raid.parties.length);
 
@@ -2432,7 +2602,9 @@ export function RosterView({
               <div
                 key={raid.id}
                 className={cx(
-                  "space-y-2.5 sm:space-y-4 rounded-xl border p-2 sm:p-4 shadow-sm transition-colors",
+                  isCompactSlots
+                    ? "space-y-2 sm:space-y-2.5 rounded-xl border p-2 sm:p-3 shadow-sm transition-colors"
+                    : "space-y-2.5 sm:space-y-4 rounded-xl border p-2 sm:p-4 shadow-sm transition-colors",
                   isElite
                     ? "border-amber-500/40 bg-gradient-to-b from-amber-950/20 via-slate-950/60 to-slate-950/80 shadow-[0_0_25px_rgba(245,158,11,0.06)]"
                     : "border-cyan-500/40 bg-gradient-to-b from-cyan-950/20 via-slate-950/60 to-slate-950/80 shadow-[0_0_25px_rgba(6,182,212,0.06)]"
@@ -2517,7 +2689,7 @@ export function RosterView({
 
                   return (
                     <div key={group.id} className="rounded-lg border border-slate-800/90 bg-slate-900/40 overflow-hidden shadow-sm">
-                      <div className="border-b border-slate-800 bg-slate-950 px-3 sm:px-4 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                      <div className={cx("border-b border-slate-800 bg-slate-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2", isCompactSlots ? "px-2.5 sm:px-3.5 py-1.5 sm:py-2" : "px-3 sm:px-4 py-2.5")}>
                         <div className="flex items-center justify-between sm:justify-start gap-2.5 w-full sm:w-auto">
                           <div className="flex items-center gap-2">
                             {isEditingThisGroup ? (
@@ -2616,12 +2788,12 @@ export function RosterView({
 
                       <div
                         className={cx(
-                          "grid gap-2 sm:gap-4 p-1.5 sm:p-4",
-                          groupParties.length % 3 === 0
-                            ? "grid-cols-1 md:grid-cols-2 xl:grid-cols-3"
-                            : isSidebarOpen
-                              ? "grid-cols-1 md:grid-cols-2 2xl:grid-cols-4"
-                              : "grid-cols-1 md:grid-cols-2 xl:grid-cols-4"
+                          isCompactSlots ? "grid gap-1.5 sm:gap-2 p-1.5 sm:p-2.5" : "grid gap-2 sm:gap-4 p-1.5 sm:p-4",
+                          groupParties.length === 3
+                            ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+                            : groupParties.length === 4
+                              ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
+                              : "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6"
                         )}
                       >
                         {groupParties.map((party) => {
@@ -2653,7 +2825,7 @@ export function RosterView({
                               }}
                               onDrop={() => reorderParty({ raidId: raid.id, partyId: party.id })}
                               className={cx(
-                                "border bg-slate-950/75 transition rounded-lg overflow-hidden flex flex-col",
+                                "border bg-slate-950/75 transition rounded-lg overflow-hidden flex flex-col min-w-0 sm:min-w-[170px]",
                                 "border-slate-800",
                                 partyDragTarget?.raidId === raid.id && partyDragTarget.partyId === party.id
                                   ? "border-blue-300/70 bg-blue-500/10 shadow-[0_0_28px_rgba(0,168,255,0.28)]"
@@ -2679,7 +2851,8 @@ export function RosterView({
                                   setPartyDragTarget(null);
                                 }}
                                 className={cx(
-                                  "flex h-[44px] items-center justify-between border-b px-3 cursor-grab active:cursor-grabbing",
+                                  "flex items-center justify-between border-b cursor-grab active:cursor-grabbing",
+                                  isCompactSlots ? "h-8 sm:h-9 px-2.5" : "h-[44px] px-3",
                                   isElite
                                     ? "border-emerald-300/30 bg-emerald-500/25"
                                     : "border-slate-800 bg-slate-900/60"
@@ -2783,7 +2956,7 @@ export function RosterView({
                                 )}
                               </div>
 
-                              <div className="grid grid-cols-1 gap-1.5 sm:gap-2 p-1.5 sm:p-3">
+                              <div className={cx("grid grid-cols-1", isCompactSlots ? "gap-1 p-1.5" : "gap-1.5 sm:gap-2 p-1.5 sm:p-3")}>
                                 {party.slots.map((slot) => {
                                   const availableMembers = [
                                     ...unassigned.filter((member) => !absentMemberIdsForSelectedEvent.has(member.id)),
@@ -2911,6 +3084,7 @@ export function RosterView({
               </div>
             );
           })}
+          </div>
         </div>
 
         {isSidebarOpen ? (
@@ -2925,7 +3099,7 @@ export function RosterView({
               style={{ margin: 0 }}
               className={cx(
                 "bg-slate-950 flex flex-col transition-transform duration-300",
-                "lg:relative lg:bottom-auto lg:inset-x-auto lg:z-10 lg:border lg:border-slate-800 lg:sticky lg:top-0 lg:self-start lg:max-h-[calc(74vh-1rem)] lg:rounded-none lg:pb-0 lg:shadow-none",
+                "lg:relative lg:bottom-auto lg:inset-x-auto lg:z-10 lg:border lg:border-slate-800 lg:sticky lg:top-28 lg:self-start lg:max-h-[calc(100vh-8rem)] lg:rounded-none lg:pb-0 lg:shadow-none",
                 "fixed inset-x-0 bottom-0 z-50 max-h-[82vh] rounded-t-2xl border-t-2 border-x border-blue-500/40 shadow-[0_-12px_40px_rgba(0,0,0,0.85)] pb-5"
               )}
             >

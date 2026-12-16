@@ -88,7 +88,7 @@ export function RosterSlotCell({
         id={cardId}
         title={slot.member?.hasUltimate ? `${slot.member.ign} — Ultimate Skill Unlocked` : undefined}
         className={cx(
-          "group/slot flex items-center justify-between gap-1 sm:gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 border transition rounded min-h-[34px] sm:min-h-[36px]",
+          "group/slot flex items-center justify-between gap-1 sm:gap-1.5 px-2 py-0.5 sm:py-1 border transition rounded min-h-[30px] sm:min-h-[31px]",
           slot.member
             ? classStyles[slot.member.mainClass]
             : "border-dashed border-slate-700/80 bg-slate-950/40 hover:border-slate-500",
@@ -178,7 +178,7 @@ export function RosterSlotCell({
               >
                 <span className="truncate">{resolvedBuild}</span>
               </span>
-              <div className="max-w-[76px] opacity-100 ml-1 sm:max-w-0 sm:opacity-0 sm:overflow-hidden sm:group-hover/slot:max-w-[58px] sm:group-hover/slot:opacity-100 sm:group-hover/slot:ml-1.5 flex items-center gap-0.5 transition-all duration-150 shrink-0 [&_button]:h-9 [&_button]:w-9 sm:[&_button]:h-7 sm:[&_button]:w-7">
+              <div className="max-w-[76px] opacity-100 ml-1 sm:max-w-0 sm:opacity-0 sm:overflow-hidden sm:group-hover/slot:max-w-[54px] sm:group-hover/slot:opacity-100 sm:group-hover/slot:ml-1.5 flex items-center gap-0.5 transition-all duration-150 shrink-0 [&_button]:h-8 [&_button]:w-8 sm:[&_button]:h-6 sm:[&_button]:w-6">
                 <IconButton label={isSlotLocked ? "Unlock slot" : "Lock slot"} onClick={onToggleLock}>
                   {isSlotLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                 </IconButton>
