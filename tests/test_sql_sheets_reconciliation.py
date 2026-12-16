@@ -1326,6 +1326,46 @@ def test_parse_lineup_sheet_grid_column_major_mapping():
     assert parsed["raid_leaders"]["woe-sub-raid-1"] == "狼Psyduck"
 
 
+def test_update_auction_sheet_member_ign_scoped_by_member_request_ids():
+    """
+    Verifies update_auction_sheet_member_ign updates Col B (and restores prematurely
+    'Cancelled (Left Guild)' status on active SQL Pending request_ids) strictly for
+    rows owned by `member_id`, preventing chain-rename collisions.
+    """
+    from services.roster_reconciliation import update_auction_sheet_member_ign
+
+    auc_ws = MagicMock()
+    auc_ws.title = "Guild Auction"
+    auc_ws.get_all_values.return_value = [
+        ["Timestamp", "IGN", "Category", "Item", "Unit", "Status", "Request ID"],
+        ["2026-12-06 09:33:31", "Jujubee", "Card", "Mirage: Orc Hero Card", "1/2", "Cancelled (Left Guild)", "req-owned-1"],
+        ["2026-12-06 09:33:31", "Jujubee", "Card", "Mirage: Dracula Card", "1/1", "Awarded", "req-old-awarded"],
+        ["2026-12-06 09:33:31", "Androstane", "Card", "Mirage: Mistress Card", "1/1", "Pending", "req-other-member"],
+    ]
+    spreadsheet = MagicMock()
+    spreadsheet.worksheets.return_value = [auc_ws]
+
+    mock_conn = MagicMock()
+    mock_cur = MagicMock()
+    mock_cur.fetchall.return_value = [("req-owned-1",)]
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+    with patch("services.supabase_service.get_pg_connection", return_value=mock_conn):
+        updated = update_auction_sheet_member_ign(
+            spreadsheet, "Jujubee", "Androstane", member_id="mem-uuid-andro"
+        )
+
+    assert updated == 1
+    auc_ws.batch_update.assert_called_once_with(
+        [
+            {"range": "B2", "values": [["Androstane"]]},
+            {"range": "F2", "values": [["Pending"]]},
+        ],
+        value_input_option="USER_ENTERED",
+    )
+
+
+
 
 
 

@@ -2224,6 +2224,19 @@ class GuildAuction(commands.Cog):
                             changes_detected = True
                             logger.info(f"Reverse sync: Request {req_id_val} item/category changed '{curr_canon}' ({curr_cat}) -> '{canon_item}' ({norm_cat}) based on Google Sheet.")
 
+                    # 3. Reverse sync Bidder IGN (Column B) when member was renamed on sheet
+                    raw_sheet_ign = row[1].strip() if len(row) > 1 else ""
+                    if raw_sheet_ign and db_record.get("sheet_synced") != 0 and raw_sheet_ign != (db_record.get("ign") or "").strip():
+                        database.execute_query(
+                            "UPDATE auction_requests SET ign = ? WHERE request_id = ?",
+                            (raw_sheet_ign, req_id_val),
+                            commit=True,
+                        )
+                        changes_detected = True
+                        logger.info(
+                            f"Reverse sync: Request {req_id_val} IGN updated '{db_record.get('ign')}' -> '{raw_sheet_ign}' based on Google Sheet."
+                        )
+
                 elif not db_record and norm_status in ("Pending", "Awarded", "On Hold"):
                     # Missing record from sheet: reconstruct and ingest into SQLite
                     raw_sheet_item = row[3].strip() if len(row) > 3 else ""

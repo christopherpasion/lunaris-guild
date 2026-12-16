@@ -524,6 +524,109 @@ def insert_new_member_attendance_row(spreadsheet, ign: str) -> int:
     return r
 
 
+def update_auction_sheet_member_ign(
+    spreadsheet,
+    old_ign: str,
+    new_ign: str,
+    member_id: Optional[str] = None,
+) -> int:
+    """
+    Cascades a member's IGN rename onto the `Guild Auction` worksheet (Col B) for active
+    `Pending` bids belonging to that member (authoritatively scoped by `member_id`'s
+    `request_id`s in `public.auction_requests` when available, falling back to exact
+    `old_ign` match on `Pending` rows). Also restores `'Pending'` if a `Pending` SQL
+    request was prematurely stamped `'Cancelled (Left Guild)'` on the sheet.
+    Gracefully returns 0 if `Guild Auction` tab is absent (e.g. in unit-test mocks).
+    """
+    if not spreadsheet or not old_ign or not new_ign or old_ign.strip() == new_ign.strip():
+        return 0
+
+    auction_tab_name = getattr(config, "GUILD_AUCTION_SHEET_TAB", "Guild Auction")
+    auc_ws = None
+    try:
+        for ws in (pace_sheets_api_call(spreadsheet.worksheets) or []):
+            if str(getattr(ws, "title", "")).strip().lower() == auction_tab_name.strip().lower():
+                auc_ws = ws
+                break
+    except Exception:
+        auc_ws = None
+
+    if not auc_ws:
+        return 0
+
+    member_pending_rids: Optional[Set[str]] = None
+    if member_id:
+        conn = None
+        try:
+            conn = supabase_service.get_pg_connection()
+            if conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT request_id
+                        FROM public.auction_requests
+                        WHERE member_id = %s
+                          AND LOWER(TRIM(COALESCE(status, ''))) = 'pending'
+                        """,
+                        (member_id,),
+                    )
+                    member_pending_rids = {
+                        str(r[0]).strip() for r in (cur.fetchall() or []) if r and r[0]
+                    }
+        except Exception as db_err:
+            logger.debug(f"Auction sheet rename SQL request_id lookup skipped for {member_id}: {db_err}")
+            member_pending_rids = None
+        finally:
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    all_rows = pace_sheets_api_call(auc_ws.get_all_values) or []
+    if len(all_rows) < 2:
+        return 0
+
+    safe_new_ign = sheets.sanitize_sheet_cell_text(new_ign.strip())
+    old_clean = sheets.clean_pilot_name(old_ign).strip().lower()
+    batch_updates: List[Dict[str, Any]] = []
+    updated_rows = 0
+
+    for idx, r in enumerate(all_rows[1:], start=2):
+        r_ign = str(r[1] if len(r) > 1 else "").strip()
+        r_status = str(r[5] if len(r) > 5 else "").strip()
+        r_rid = str(r[6] if len(r) > 6 else "").strip()
+
+        if member_pending_rids is not None:
+            if not r_rid or r_rid not in member_pending_rids:
+                continue
+            row_changed = False
+            if r_ign != safe_new_ign:
+                batch_updates.append({"range": f"B{idx}", "values": [[safe_new_ign]]})
+                row_changed = True
+            if r_status.lower() == "cancelled (left guild)":
+                batch_updates.append({"range": f"F{idx}", "values": [["Pending"]]})
+                row_changed = True
+            if row_changed:
+                updated_rows += 1
+        else:
+            if (
+                r_status.lower() == "pending"
+                and r_ign
+                and sheets.clean_pilot_name(r_ign).strip().lower() == old_clean
+                and r_ign != safe_new_ign
+            ):
+                batch_updates.append({"range": f"B{idx}", "values": [[safe_new_ign]]})
+                updated_rows += 1
+
+    if batch_updates:
+        pace_sheets_api_call(auc_ws.batch_update, batch_updates, value_input_option="USER_ENTERED")
+        logger.info(
+            f"Cascaded member rename '{old_ign}' -> '{new_ign}' across {updated_rows} Guild Auction row(s)."
+        )
+    return updated_rows
+
+
 def _order_rename_actions_topologically(
     rename_actions: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
@@ -1812,6 +1915,16 @@ class RosterReconciler:
                             # Update Guidelines tab (fails closed on missing, ambiguous, or failed rename)
                             gd_ws = pace_sheets_api_call(spreadsheet.worksheet, "Guidelines")
                             update_auxiliary_sheet_member_ign(gd_ws, act["old_ign"], new_ign, act.get("aliases"), required=True)
+                            # Cascade rename onto Guild Auction Pending bids (scoped by member_id request_ids)
+                            try:
+                                update_auction_sheet_member_ign(
+                                    spreadsheet,
+                                    act["old_ign"],
+                                    new_ign,
+                                    member_id=act.get("member_id"),
+                                )
+                            except Exception as auc_ren_err:
+                                logger.warning(f"Non-fatal Guild Auction rename cascade error for {new_ign}: {auc_ren_err}")
                             changes_applied += 1
                             logger.info(f"Successfully updated renamed member at row {target_row}: {act['old_ign']} -> {new_ign}")
 

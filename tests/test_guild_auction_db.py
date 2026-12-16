@@ -661,5 +661,56 @@ def test_auction_category_priority_isolation():
         )
 
 
+def test_flush_inactive_auction_bids_preserves_active_sql_member_during_sheet_rename_lag():
+    """
+    Regression guard: when an active member renames in Supabase (e.g. Jujubee -> Androstane)
+    before Google Sheets DB!A2:A151 finishes its 30-min sync, flush_inactive_auction_bids
+    must trust authoritative Supabase Active status and auto-rename SQLite bids rather than
+    falsely cancelling them as 'Cancelled (Left Guild)'.
+    """
+    from unittest.mock import patch
+
+    database.init_auction_tables()
+    m_id = 777666555444
+    u_id = 873906216999999
+    req_id = f"{m_id}-1-1"
+
+    database.save_auction_request_units([
+        {
+            "request_id": req_id,
+            "message_id": m_id,
+            "user_id": u_id,
+            "ign": "JujubeeOld",
+            "team": "Elite",
+            "category": "Card",
+            "item": "Mirage: Orc Hero Card",
+            "canonical_item": "Mirage: Orc Hero Card",
+            "unit_label": "1/1",
+            "qty_total": 1,
+            "status": "Pending",
+            "message_link": "https://discord.com/channels/1/2/3",
+            "created_at": "2026-12-06 09:33:31",
+            "sheet_synced": 1,
+        }
+    ])
+
+    try:
+        with patch(
+            "services.supabase_service.get_member_by_discord_id",
+            return_value={"id": "uuid-1", "ign": "AndrostaneNew", "status": "Active"},
+        ):
+            # Notice 'AndrostaneNew' is NOT yet in active_roster (simulating Sheet DB lag)
+            flushed = database.flush_inactive_auction_bids(["OtherActiveMember"])
+            assert flushed == 0
+
+            rec = database.get_auction_request_by_id(req_id)
+            assert rec["status"] == "Pending"
+            assert rec["ign"] == "AndrostaneNew"
+            assert rec["sheet_synced"] == 0
+    finally:
+        database.execute_query("DELETE FROM auction_requests WHERE message_id = ?", (m_id,), commit=True)
+
+
+
 
 

@@ -955,8 +955,9 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
                         if resolved_uid > 0:
                             uid = resolved_uid
 
-                # Fallback to Supabase auction_requests
+                    # Fallback to Supabase auction_requests
                 if uid <= 0:
+                    pg_conn = None
                     try:
                         from services.supabase_service import get_pg_connection
                         pg_conn = get_pg_connection()
@@ -970,6 +971,12 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
                                 uid = int(sb_row[0])
                     except Exception:
                         pass
+                    finally:
+                        if pg_conn:
+                            try:
+                                pg_conn.close()
+                            except Exception:
+                                pass
 
                 if uid > 0:
                     cursor.execute(
@@ -1052,15 +1059,14 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
                                     resolved_active_ign = candidate_ign
                                     break
 
-                    # 2c. Check authoritative SQL members if available (handles renames made outside bot)
+                    # 2c. Check authoritative SQL members if available (handles renames before Sheet DB catches up)
                     if not resolved_active_ign:
                         try:
                             from services.supabase_service import get_member_by_discord_id
                             sql_mem = get_member_by_discord_id(str(uid))
                             if sql_mem and sql_mem.get("status") == "Active":
-                                sql_ign = sql_mem.get("ign") or ""
-                                sql_clean = clean_pilot_name(sql_ign).lower().strip()
-                                if sql_clean and sql_clean in clean_active:
+                                sql_ign = (sql_mem.get("ign") or "").strip()
+                                if sql_ign:
                                     resolved_active_ign = sql_ign
                         except Exception as e:
                             logger.error(f"[GhostFlush] Error in get_member_by_discord_id for uid {uid}: {e}", exc_info=True)
@@ -1072,6 +1078,56 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
                 if active_member_ign:
                     renamed_map[uid] = active_member_ign
                     continue
+
+            # 2d. Check authoritative Supabase auction_requests -> members FK by request_id
+            # (Protects web-submitted bids with uid==0 and members whose discord_id was rebound)
+            fk_active_ign: Optional[str] = None
+            fk_discord_uid: int = 0
+            pg_conn_fk = None
+            try:
+                from services.supabase_service import get_pg_connection
+                pg_conn_fk = get_pg_connection()
+                if pg_conn_fk:
+                    with pg_conn_fk.cursor() as pg_cur:
+                        pg_cur.execute(
+                            """
+                            SELECT m.ign, m.discord_id
+                            FROM public.auction_requests ar
+                            JOIN public.members m ON m.id = ar.member_id
+                            WHERE ar.request_id = %s AND m.status = 'Active'
+                            LIMIT 1
+                            """,
+                            (row["request_id"],),
+                        )
+                        fk_row = pg_cur.fetchone()
+                        if fk_row and fk_row[0]:
+                            fk_active_ign = str(fk_row[0]).strip()
+                            if fk_row[1] and str(fk_row[1]).strip().isdigit():
+                                fk_discord_uid = int(str(fk_row[1]).strip())
+            except Exception as fk_err:
+                logger.debug(f"[GhostFlush] FK lookup skipped for {row['request_id']}: {fk_err}")
+            finally:
+                if pg_conn_fk:
+                    try:
+                        pg_conn_fk.close()
+                    except Exception:
+                        pass
+
+            if fk_active_ign:
+                if fk_discord_uid > 0:
+                    cursor.execute(
+                        "UPDATE auction_requests SET ign = ?, user_id = ?, updated_at = ?, sheet_synced = 0 WHERE request_id = ? AND status = 'Pending'",
+                        (fk_active_ign, fk_discord_uid, now, row["request_id"]),
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE auction_requests SET ign = ?, updated_at = ?, sheet_synced = 0 WHERE request_id = ? AND status = 'Pending'",
+                        (fk_active_ign, now, row["request_id"]),
+                    )
+                logger.info(
+                    f"[GhostFlush] Preserved & synced active member bid {row['request_id']} -> '{fk_active_ign}' via Supabase member_id FK."
+                )
+                continue
 
             # 3. Neither auction IGN, profile IGN, nor application IGN is active -> member left guild
             logger.warning(
