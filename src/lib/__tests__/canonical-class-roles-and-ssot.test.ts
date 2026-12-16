@@ -256,6 +256,7 @@ describe("Canonical Class Roles & Single Source of Truth (SSOT)", () => {
       expect(memberUpdatePayloadCapture.length).toBeGreaterThan(0);
       expect(memberUpdatePayloadCapture[0].main_class).toBe("Bard");
       expect(memberUpdatePayloadCapture[0].role).toBe("Support");
+      expect(memberUpdatePayloadCapture[0].build_type).toBe("");
     });
   });
 

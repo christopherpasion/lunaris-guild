@@ -1213,6 +1213,30 @@ def test_52_duplicate_active_member_row_cleared_without_false_archive():
         db_ws.batch_update.assert_called()
 
 
+def test_sanitize_build_for_class_rejects_stale_job_change_builds():
+    """
+    Regression guard: stale builds left over from a previous class (e.g. 'FS',
+    'FS / DPS', 'SUPPORT/HEALING', 'Tank', 'Gattling', 'Acid Bomb Creator') must
+    be stripped when evaluated against the member's current class.
+    """
+    from services.roster_reconciliation import _sanitize_build_for_class
+
+    assert _sanitize_build_for_class("Acid Bomb Creator", "Assassin X") == ""
+    assert _sanitize_build_for_class("FS", "Bard") == ""
+    assert _sanitize_build_for_class("FS / DPS", "Bard") == ""
+    assert _sanitize_build_for_class("SUPPORT/HEALING", "Bard") == ""
+    assert _sanitize_build_for_class("Tank", "Bard") == ""
+    assert _sanitize_build_for_class("Tank", "Druid") == ""
+    assert _sanitize_build_for_class("Gattling", "Stalker") == ""
+    assert _sanitize_build_for_class("General", "Paladin") == ""
+
+    # Valid class-matched builds remain untouched
+    assert _sanitize_build_for_class("FS", "High Priest") == "FS"
+    assert _sanitize_build_for_class("Tank", "Paladin") == "Tank"
+    assert _sanitize_build_for_class("Gatling", "Rebel") == "Gatling"
+
+
+
 
 
 

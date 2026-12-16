@@ -21,7 +21,9 @@ export {
   getClassBuildType,
   getClassBuildOptions,
   getClassRole,
-  resolveMemberBuild
+  sanitizeBuildForClass,
+  resolveMemberBuild,
+  formatShortBuildLabel
 } from "@/src/lib/class-names";
 
 export function getNextMatchDate(mode: WarMode, refDate: Date = new Date()): Date {

@@ -807,9 +807,15 @@ def update_member_class_in_supabase(ign: str, new_class: str) -> bool:
             role = normalize_role("", main_class)
             cur.execute("""
                 UPDATE public.members
-                SET main_class = %s, role = %s, updated_at = now()
+                SET build_type = CASE
+                        WHEN lower(COALESCE(main_class, '')) <> lower(%s) THEN ''
+                        ELSE build_type
+                    END,
+                    main_class = %s,
+                    role = %s,
+                    updated_at = now()
                 WHERE guild_id = %s AND lower(ign) = lower(%s);
-            """, (main_class, role, guild_uuid, ign.strip()))
+            """, (main_class, main_class, role, guild_uuid, ign.strip()))
             updated = cur.rowcount > 0
         return updated
     except Exception as e:

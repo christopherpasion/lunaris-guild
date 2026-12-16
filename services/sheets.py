@@ -2719,7 +2719,12 @@ def update_sheet_member_class(ign: str, new_class: str, custom_sheet_id: str = N
         target_row_idx = find_db_member_row(all_vals, ign)
 
         if target_row_idx != -1:
+            row_cells = all_vals[target_row_idx - 1] if 0 <= target_row_idx - 1 < len(all_vals) else []
+            prev_class = str(row_cells[1] if len(row_cells) > 1 else "").strip()
+            prev_build = str(row_cells[3] if len(row_cells) > 3 else "").strip()
             db_ws.update(f"B{target_row_idx}", [[class_clean]], value_input_option="USER_ENTERED")
+            if prev_class.lower() != class_clean.lower() and prev_build:
+                db_ws.update(f"D{target_row_idx}", [[""]], value_input_option="USER_ENTERED")
             logger.info(f"✅ Updated class in Google Sheet DB tab for {ign} to {class_clean} at row {target_row_idx}")
             return True
         else:

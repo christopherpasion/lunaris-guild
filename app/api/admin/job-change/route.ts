@@ -271,6 +271,7 @@ export async function POST(req: Request) {
     const memberUpdatePayload = {
       main_class: finalRequestedClass,
       role: getClassRole(finalRequestedClass),
+      build_type: "",
       updated_at: new Date().toISOString()
     };
 

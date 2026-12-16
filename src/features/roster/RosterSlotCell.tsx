@@ -9,6 +9,7 @@ import {
   classStyles,
   cx,
   formatClassLabel,
+  formatShortBuildLabel,
   IconButton,
   MemberName,
   resolveMemberBuild
@@ -36,6 +37,7 @@ export interface RosterSlotCellProps {
   onClear: () => void;
   rosterLocked: boolean;
   compact?: boolean;
+  showBuild?: boolean;
   isLeader?: boolean;
   attendanceStatus?: "Confirmed" | "Absent" | "Undecided";
   attendanceNote?: string;
@@ -64,6 +66,7 @@ export function RosterSlotCell({
   onClear,
   rosterLocked,
   compact = false,
+  showBuild = true,
   isLeader = false,
   attendanceStatus,
   attendanceNote,
@@ -81,6 +84,7 @@ export function RosterSlotCell({
     .filter((group) => group.members.length > 0);
 
   const resolvedBuild = resolveMemberBuild(slot.member);
+  const shortBuild = formatShortBuildLabel(resolvedBuild);
 
   if (compact) {
     return (
@@ -147,7 +151,11 @@ export function RosterSlotCell({
                   if (slot.member) onOpenMemberDetail?.(slot.member);
                 }}
                 className="font-bold text-xs truncate hover:underline cursor-pointer group text-left min-w-0"
-                title={slot.member?.ign ? `View stats for ${slot.member.ign}` : undefined}
+                title={
+                  slot.member?.ign
+                    ? `${slot.member.ign} — ${slot.member.mainClass} • ${resolvedBuild}`
+                    : undefined
+                }
               >
                 <MemberName member={slot.member} showIcon={false} className="group-hover:text-blue-300 transition-colors" />
               </button>
@@ -169,15 +177,18 @@ export function RosterSlotCell({
             </div>
 
             <div className="flex items-center shrink-0">
-              <span
-                title={resolvedBuild}
-                className={cx(
-                  "shrink-0 inline-flex items-center rounded px-1 sm:px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold ring-1 max-w-[62px] sm:max-w-[110px] truncate",
-                  classStyles[slot.member.mainClass]
-                )}
-              >
-                <span className="truncate">{resolvedBuild}</span>
-              </span>
+              {showBuild ? (
+                <span
+                  data-testid="roster-slot-build-tag"
+                  title={resolvedBuild}
+                  className={cx(
+                    "shrink-0 inline-flex items-center rounded px-1 py-0.5 text-[9px] sm:text-[10px] font-semibold ring-1 max-w-[52px] truncate",
+                    classStyles[slot.member.mainClass]
+                  )}
+                >
+                  <span className="truncate">{shortBuild}</span>
+                </span>
+              ) : null}
               <div className="max-w-[76px] opacity-100 ml-1 sm:max-w-0 sm:opacity-0 sm:overflow-hidden sm:group-hover/slot:max-w-[54px] sm:group-hover/slot:opacity-100 sm:group-hover/slot:ml-1.5 flex items-center gap-0.5 transition-all duration-150 shrink-0 [&_button]:h-8 [&_button]:w-8 sm:[&_button]:h-6 sm:[&_button]:w-6">
                 <IconButton label={isSlotLocked ? "Unlock slot" : "Lock slot"} onClick={onToggleLock}>
                   {isSlotLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}

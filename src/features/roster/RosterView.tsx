@@ -517,6 +517,7 @@ export function RosterView({
   const [detailMember, setDetailMember] = useState<Member | null>(null);
   const [rightSidebarTab, setRightSidebarTab] = useState<"bench" | "flagged" | "ult">("bench");
   const [isCompactSlots, setIsCompactSlots] = useState<boolean>(true);
+  const [showSlotBuilds, setShowSlotBuilds] = useState<boolean>(false);
   const [teamViewFilter, setTeamViewFilter] = useState<"all" | "elite" | "sub">("all");
   const [rosterZoom, setRosterZoom] = useState<number>(100);
   const [isFitZoom, setIsFitZoom] = useState<boolean>(true);
@@ -537,6 +538,10 @@ export function RosterView({
       const savedZoom = Number(localStorage.getItem("lunaris.roster.zoom.v2"));
       if (!Number.isNaN(savedZoom) && savedZoom >= 50 && savedZoom <= 125) {
         setRosterZoom(Math.round(savedZoom));
+      }
+      const savedShowBuilds = localStorage.getItem("lunaris.roster.showBuilds.v1");
+      if (savedShowBuilds === "true") {
+        setShowSlotBuilds(true);
       }
     } catch {}
   }, []);
@@ -594,6 +599,18 @@ export function RosterView({
         localStorage.setItem("lunaris.roster.fitZoom.v2", "true");
       } catch {}
     }
+  }, []);
+
+  const handleToggleSlotBuilds = useCallback(() => {
+    setShowSlotBuilds((prev) => {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem("lunaris.roster.showBuilds.v1", String(next));
+        } catch {}
+      }
+      return next;
+    });
   }, []);
 
   const handleChangeRosterZoom = useCallback(
@@ -2245,6 +2262,22 @@ export function RosterView({
               </div>
 
               <button
+                type="button"
+                data-testid="roster-builds-toggle-compact"
+                aria-pressed={showSlotBuilds}
+                onClick={handleToggleSlotBuilds}
+                title={showSlotBuilds ? "Hide inline build tags to show full IGNs" : "Show short build tags on slots"}
+                className={cx(
+                  "inline-flex h-8 items-center rounded border px-2 text-[11px] font-semibold transition active:scale-95 shrink-0",
+                  showSlotBuilds
+                    ? "border-blue-500/50 bg-blue-500/20 text-blue-200"
+                    : "border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                )}
+              >
+                Builds
+              </button>
+
+              <button
                 onClick={handleToggleGlobalLock}
                 className="inline-flex h-8 items-center gap-1.5 border border-slate-700 bg-slate-950 px-2 sm:px-2.5 text-xs text-slate-200 transition hover:border-slate-500 active:scale-95 shrink-0"
                 type="button"
@@ -2414,6 +2447,22 @@ export function RosterView({
                       Fit
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    data-testid="roster-builds-toggle"
+                    aria-pressed={showSlotBuilds}
+                    onClick={handleToggleSlotBuilds}
+                    title={showSlotBuilds ? "Hide inline build tags to show full IGNs" : "Show short build tags on slots"}
+                    className={cx(
+                      "inline-flex h-7 items-center rounded-lg border px-2.5 text-xs font-semibold transition active:scale-95 shrink-0",
+                      showSlotBuilds
+                        ? "border-blue-500/50 bg-blue-500/20 text-blue-200 shadow-sm"
+                        : "border-slate-700 bg-slate-900/90 text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                    )}
+                  >
+                    Builds
+                  </button>
                   {/* Clean Upper-Left Multi-Officer Presence Indicator */}
                   {activeOfficers.length > 0 && (
                     <div className="inline-flex items-center gap-1.5 rounded-full border border-blue-500/30 bg-blue-950/60 px-2.5 py-1 text-[11px] shadow-sm">
@@ -3017,9 +3066,9 @@ export function RosterView({
                                   party.slots.every((slot) => !slot.member) ? (
                                     <span
                                       title="Entire party is empty: needs 5 players"
-                                      className="inline-flex cursor-help items-center gap-1 rounded bg-slate-800/40 px-1.5 py-0.5 text-xs text-slate-400 border border-slate-700/50"
+                                      className="inline-flex shrink-0 whitespace-nowrap cursor-help items-center gap-1 rounded bg-slate-800/40 px-1.5 py-0.5 text-xs text-slate-400 border border-slate-700/50"
                                     >
-                                      <X className="h-3.5 w-3.5" />
+                                      <X className="h-3.5 w-3.5 shrink-0" />
                                       Empty
                                     </span>
                                   ) : party.slots.some((slot) => !slot.member) ? (
@@ -3028,9 +3077,9 @@ export function RosterView({
                                       return (
                                         <span
                                           title={`${missingCount} open slot${missingCount > 1 ? "s" : ""}: needs ${missingCount} player${missingCount > 1 ? "s" : ""} to complete squad`}
-                                          className="inline-flex cursor-help items-center gap-1 rounded bg-amber-400/10 px-1.5 py-0.5 text-xs font-medium text-amber-300 border border-amber-400/20"
+                                          className="inline-flex shrink-0 whitespace-nowrap cursor-help items-center gap-1 rounded bg-amber-400/10 px-1.5 py-0.5 text-xs font-medium text-amber-300 border border-amber-400/20"
                                         >
-                                          <AlertTriangle className="h-3.5 w-3.5" />
+                                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                                           {missingCount} Open
                                         </span>
                                       );
@@ -3038,9 +3087,9 @@ export function RosterView({
                                   ) : (
                                     <span
                                       title="All five slots are filled."
-                                      className="inline-flex cursor-help items-center gap-1 rounded bg-emerald-400/10 px-1.5 py-0.5 text-xs font-medium text-emerald-300 border border-emerald-400/20"
+                                      className="inline-flex shrink-0 whitespace-nowrap cursor-help items-center gap-1 rounded bg-emerald-400/10 px-1.5 py-0.5 text-xs font-medium text-emerald-300 border border-emerald-400/20"
                                     >
-                                      <CheckCircle2 className="h-3.5 w-3.5" />
+                                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                                       Full
                                     </span>
                                   )
@@ -3152,6 +3201,7 @@ export function RosterView({
                                       }}
                                       rosterLocked={rosterLocked}
                                       compact={isCompactSlots}
+                                      showBuild={showSlotBuilds}
                                       attendanceStatus={slot.member ? getMemberAttendance(slot.member.id).status : undefined}
                                       attendanceNote={slot.member ? getMemberAttendance(slot.member.id).note : undefined}
                                       isLeader={Boolean(
