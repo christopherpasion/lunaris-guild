@@ -204,16 +204,32 @@ def _resolve_discord_user_id_by_ign_in_cursor(cursor: Any, ign: str) -> int:
         cursor.execute(
             """
             SELECT user_id FROM member_profiles
-            WHERE LOWER(TRIM(ign)) = LOWER(TRIM(?)) AND user_id > 0
+            WHERE (LOWER(TRIM(ign)) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(previous_ign, ''))) = LOWER(TRIM(?)))
+              AND user_id > 0
+            ORDER BY CASE WHEN LOWER(TRIM(ign)) = LOWER(TRIM(?)) THEN 0 ELSE 1 END,
+                     updated_at DESC
             LIMIT 1
             """,
-            (clean_ign,),
+            (clean_ign, clean_ign, clean_ign),
         )
         row = cursor.fetchone()
         if row and row["user_id"] and int(row["user_id"]) > 0:
             return int(row["user_id"])
     except Exception:
-        pass
+        try:
+            cursor.execute(
+                """
+                SELECT user_id FROM member_profiles
+                WHERE LOWER(TRIM(ign)) = LOWER(TRIM(?)) AND user_id > 0
+                LIMIT 1
+                """,
+                (clean_ign,),
+            )
+            row = cursor.fetchone()
+            if row and row["user_id"] and int(row["user_id"]) > 0:
+                return int(row["user_id"])
+        except Exception:
+            pass
 
     try:
         cursor.execute(
@@ -325,12 +341,13 @@ def insert_web_auction_requests_if_missing(units: List[Dict[str, Any]]) -> int:
                         (resolved_uid, req_id),
                     )
 
-                # Reconcile newer remote updates (e.g., web cancellation or web award/rotation)
+                # Reconcile newer remote updates (e.g., web cancellation, web award/rotation, or website IGN rename)
                 # only when local SQLite has no unsynced local modification (sheet_synced != 0)
                 # and remote updated_at is strictly newer than local updated_at.
                 local_updated_utc = normalize_utc_timestamp(existing.get("updated_at"), fallback="")
                 local_created_utc = normalize_utc_timestamp(existing.get("created_at"), fallback="")
                 local_status = existing.get("status") or "Pending"
+                local_ign = (existing.get("ign") or "").strip()
 
                 if (
                     u.get("updated_at")
@@ -340,14 +357,16 @@ def insert_web_auction_requests_if_missing(units: List[Dict[str, Any]]) -> int:
                     if local_status == "Awarded" and remote_status != "Awarded":
                         # Never downgrade an already-Awarded local record
                         continue
-                    if remote_status != local_status or created_utc != local_created_utc:
+                    ign_changed = bool(ign_val and ign_val != local_ign)
+                    if remote_status != local_status or created_utc != local_created_utc or ign_changed:
+                        next_ign = ign_val if ign_val else local_ign
                         cursor.execute(
                             """
                             UPDATE auction_requests
-                            SET status = ?, created_at = ?, updated_at = ?, sheet_synced = 0
+                            SET ign = ?, status = ?, created_at = ?, updated_at = ?, sheet_synced = 0
                             WHERE request_id = ? AND status != 'Awarded'
                             """,
-                            (remote_status, created_utc, updated_utc, req_id),
+                            (next_ign, remote_status, created_utc, updated_utc, req_id),
                         )
     return inserted
 
@@ -548,13 +567,45 @@ def set_auction_category_priorities(priorities: Dict[str, List[str]]):
 
 
 def _get_priority_map_for_category(category: Optional[str]) -> Dict[str, int]:
-    """Returns a dict mapping lowercase IGN to priority index (0-based) for a specific category."""
+    """
+    Returns a dict mapping lowercase IGN (and non-colliding previous_ign aliases)
+    to priority index (0-based) for a specific category.
+    """
     norm_cat = normalize_auction_category(category)
     if not norm_cat:
         return {}
     cat_priorities = get_auction_category_priorities()
     p_list = cat_priorities.get(norm_cat, [])
-    return {ign.lower().strip(): idx for idx, ign in enumerate(p_list) if ign.strip()}
+    prio_map = {ign.lower().strip(): idx for idx, ign in enumerate(p_list) if ign.strip()}
+    if not prio_map:
+        return prio_map
+
+    try:
+        rows = execute_query(
+            "SELECT ign, previous_ign FROM member_profiles WHERE ign IS NOT NULL AND TRIM(ign) != ''",
+            fetch_all=True,
+        ) or []
+        active_current_igns = {
+            str((r.get("ign") if isinstance(r, dict) else r[0]) or "").strip().lower()
+            for r in rows
+            if str((r.get("ign") if isinstance(r, dict) else r[0]) or "").strip()
+        }
+        for r in rows:
+            curr = str((r.get("ign") if isinstance(r, dict) else r[0]) or "").strip().lower()
+            prev = str((r.get("previous_ign") if isinstance(r, dict) else r[1]) or "").strip().lower()
+            if not curr or not prev or curr == prev:
+                continue
+            # Never propagate priority across a vacated IGN currently held by another member
+            if prev in active_current_igns:
+                continue
+            if curr in prio_map and prev not in prio_map:
+                prio_map[prev] = prio_map[curr]
+            elif prev in prio_map and curr not in prio_map:
+                prio_map[curr] = prio_map[prev]
+    except Exception:
+        pass
+
+    return prio_map
 
 
 def get_auction_priority_list() -> List[str]:
@@ -940,15 +991,33 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
             # 1b. If user_id is missing/unlinked (e.g. from reverse sync), attempt resolution via profile, applications, or Supabase
             if uid <= 0:
                 if ar_ign:
-                    cursor.execute(
-                        """
-                        SELECT user_id FROM member_profiles WHERE LOWER(TRIM(ign)) = ?
-                        UNION
-                        SELECT user_id FROM applications WHERE LOWER(TRIM(ign)) = ?
-                        LIMIT 1
-                        """,
-                        (ar_ign, ar_ign),
-                    )
+                    try:
+                        cursor.execute(
+                            """
+                            SELECT user_id, 0 AS src FROM member_profiles
+                            WHERE LOWER(TRIM(ign)) = ?
+                            UNION ALL
+                            SELECT user_id, 1 AS src FROM member_profiles
+                            WHERE LOWER(TRIM(COALESCE(previous_ign, ''))) = ?
+                              AND NOT EXISTS (SELECT 1 FROM member_profiles mp2 WHERE LOWER(TRIM(mp2.ign)) = ?)
+                            UNION ALL
+                            SELECT user_id, 2 AS src FROM applications
+                            WHERE LOWER(TRIM(ign)) = ? OR LOWER(TRIM(COALESCE(previous_ign, ''))) = ?
+                            ORDER BY src ASC
+                            LIMIT 1
+                            """,
+                            (ar_ign, ar_ign, ar_ign, ar_ign, ar_ign),
+                        )
+                    except Exception:
+                        cursor.execute(
+                            """
+                            SELECT user_id FROM member_profiles WHERE LOWER(TRIM(ign)) = ?
+                            UNION
+                            SELECT user_id FROM applications WHERE LOWER(TRIM(ign)) = ?
+                            LIMIT 1
+                            """,
+                            (ar_ign, ar_ign),
+                        )
                     uid_row = cursor.fetchone()
                     if uid_row:
                         resolved_uid = int(uid_row["user_id"] if isinstance(uid_row, dict) or hasattr(uid_row, "keys") else uid_row[0])
@@ -1093,8 +1162,17 @@ def flush_inactive_auction_bids(active_igns: List[str]) -> int:
                             """
                             SELECT m.ign, m.discord_id
                             FROM public.auction_requests ar
-                            JOIN public.members m ON m.id = ar.member_id
+                            JOIN public.members m
+                              ON m.id = ar.member_id
+                              OR (
+                                ar.member_id IS NULL
+                                AND ar.user_id IS NOT NULL
+                                AND btrim(ar.user_id) <> ''
+                                AND btrim(ar.user_id) NOT LIKE '88000%%'
+                                AND m.discord_id = btrim(ar.user_id)
+                              )
                             WHERE ar.request_id = %s AND m.status = 'Active'
+                            ORDER BY (m.id = ar.member_id) DESC NULLS LAST, m.updated_at DESC
                             LIMIT 1
                             """,
                             (row["request_id"],),

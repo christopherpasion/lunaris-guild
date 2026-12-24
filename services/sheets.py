@@ -3645,7 +3645,7 @@ def rename_member_in_master_roster(old_ign: str, new_ign: str, custom_sheet_id: 
         except Exception as e:
             logger.warning(f"Error checking GL tab during rename: {e}")
 
-        # 5. Guild Auction tab (Col B)
+        # 5. Guild Auction tab (Active Col B rows + Stealth Priority Columns P:T)
         try:
             auction_tab_name = getattr(config, "GUILD_AUCTION_SHEET_TAB", "Guild Auction")
             auc_ws = None
@@ -3656,13 +3656,22 @@ def rename_member_in_master_roster(old_ign: str, new_ign: str, custom_sheet_id: 
             if auc_ws:
                 auc_data = auc_ws.get_all_values()
                 auc_updates = []
+                prio_col_letters = [(15, "P"), (16, "Q"), (17, "R"), (18, "S"), (19, "T")]
                 for r_idx, row in enumerate(auc_data[1:], start=2):
-                    if len(row) > 1 and row[1]:
-                        if clean_pilot_name(row[1]).lower() == target_old:
-                            auc_updates.append({"range": f"B{r_idx}", "values": [[target_new]]})
+                    row_status = (row[5].strip().lower() if len(row) > 5 else "")
+                    # Preserve historical Awarded / Cancelled audit rows; only rename active Pending / On Hold bids
+                    if row_status in ("pending", "on hold", ""):
+                        if len(row) > 1 and row[1]:
+                            if clean_pilot_name(row[1]).lower() == target_old:
+                                auc_updates.append({"range": f"B{r_idx}", "values": [[target_new]]})
+                    # Also cascade IGN rename across Stealth Priority Columns P:T
+                    for col_idx, col_letter in prio_col_letters:
+                        if len(row) > col_idx and row[col_idx]:
+                            if clean_pilot_name(row[col_idx]).lower() == target_old:
+                                auc_updates.append({"range": f"{col_letter}{r_idx}", "values": [[target_new]]})
                 if auc_updates:
                     auc_ws.batch_update(auc_updates)
-                    locations.append(f"Guild Auction Tab ({len(auc_updates)} row(s))")
+                    locations.append(f"Guild Auction Tab ({len(auc_updates)} cell(s))")
         except Exception as e:
             logger.warning(f"Error checking Guild Auction tab during rename: {e}")
 

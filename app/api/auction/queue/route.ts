@@ -23,6 +23,12 @@ export interface AuctionQueueItem {
   bidders: AuctionQueueBidder[];
 }
 
+export interface AuctionQueueViewer {
+  memberId: string | null;
+  ign: string;
+  previousIgns: string[];
+}
+
 export async function GET(request: Request) {
   try {
     if (!supabase) {
@@ -81,6 +87,13 @@ export async function GET(request: Request) {
 
     // B17-F06: Server-verified identity resolution for award history
     let targetIgns: string[] = [];
+    let targetMemberId: string | null = null;
+    let callerVerifiedMember: {
+      id: string;
+      ign: string;
+      guild_id?: string | null;
+      previous_igns?: string[] | null;
+    } | null = null;
     let effectiveGuildId: string | null = callerGuildId;
 
     if (memberIgnParam && !sessionUser) {
@@ -135,6 +148,8 @@ export async function GET(request: Request) {
         }
         verifiedMember = memberLookup.member;
       }
+      callerVerifiedMember = verifiedMember;
+      targetMemberId = verifiedMember.id;
       if (verifiedMember.guild_id) {
         effectiveGuildId = verifiedMember.guild_id;
       }
@@ -163,6 +178,7 @@ export async function GET(request: Request) {
       memQ = memQ.ilike("ign", escapeIlikePattern(cleanTarget));
       const { data: matchedMember } = await memQ.limit(1).maybeSingle();
       if (matchedMember) {
+        targetMemberId = typeof matchedMember.id === "string" ? matchedMember.id : null;
         targetIgns = [matchedMember.ign, ...(matchedMember.previous_igns || [])];
         if (matchedMember.guild_id) {
           effectiveGuildId = matchedMember.guild_id;
@@ -247,7 +263,7 @@ export async function GET(request: Request) {
         if (!supabase) return [];
         const memTable = supabase.from("members");
         if (typeof (memTable as any)?.select !== "function") return [];
-        let mQ = (memTable as any).select("ign, previous_igns");
+        let mQ = (memTable as any).select("id, discord_id, ign, previous_igns");
         if (typeof mQ?.eq === "function") {
           mQ = mQ.eq("status", "Active");
         }
@@ -282,32 +298,152 @@ export async function GET(request: Request) {
       resolveActiveMemberAliases()
     ]);
 
-    // Build bidirectional alias group map and canonical IGN mapping for all active members
-    // (e.g. Kid <-> 天使KiD, Joshii <-> 上帝Joshii, Helper -> SSSSSSSSSSSSSS)
+    // Build collision-safe two-pass identity & alias maps for all active members:
+    // Pass 1 registers every active member's CURRENT ign, id, and discord_id.
+    // Pass 2 registers previous_igns ONLY when not currently held as an active ign by another member
+    // (prevents vacated-IGN handoffs like Jujubee -> Androstane -> AndrostaneFS from hijacking active owners).
+    interface ActiveMemberIdentity {
+      id: string | null;
+      discordId: string | null;
+      ign: string;
+      previousIgns: string[];
+    }
+
+    const activeCurrentIgnSet = new Set<string>();
     const aliasGroupMap = new Map<string, string[]>();
     const canonicalIgnMap = new Map<string, string>();
+    const memberByIdMap = new Map<string, ActiveMemberIdentity>();
+    const memberByDiscordIdMap = new Map<string, ActiveMemberIdentity>();
+    const memberByCurrentIgnMap = new Map<string, ActiveMemberIdentity>();
+    const memberByAliasIgnMap = new Map<string, ActiveMemberIdentity>();
+
     for (const m of activeMembersData || []) {
-      const names: string[] = [];
       const canonical = typeof m?.ign === "string" && m.ign.trim() ? m.ign.trim() : null;
-      if (canonical) {
-        names.push(canonical.toLowerCase());
-        canonicalIgnMap.set(canonical.toLowerCase(), canonical);
+      if (!canonical) continue;
+      const lowerCanonical = canonical.toLowerCase();
+      const cleanId = typeof m?.id === "string" && m.id.trim() ? m.id.trim() : null;
+      const rawDid = m?.discord_id !== null && m?.discord_id !== undefined ? String(m.discord_id).trim() : "";
+      const cleanDid = rawDid && rawDid !== "0" && !rawDid.startsWith("88000") ? rawDid : null;
+      const rawPrevs = Array.isArray(m?.previous_igns)
+        ? m.previous_igns
+            .filter((p: unknown): p is string => typeof p === "string" && Boolean(p.trim()))
+            .map((p: string) => p.trim())
+        : [];
+
+      const identity: ActiveMemberIdentity = {
+        id: cleanId,
+        discordId: cleanDid,
+        ign: canonical,
+        previousIgns: rawPrevs
+      };
+
+      activeCurrentIgnSet.add(lowerCanonical);
+      canonicalIgnMap.set(lowerCanonical, canonical);
+      memberByCurrentIgnMap.set(lowerCanonical, identity);
+      if (cleanId) {
+        memberByIdMap.set(cleanId, identity);
       }
-      if (Array.isArray(m?.previous_igns)) {
-        for (const p of m.previous_igns) {
-          if (p && typeof p === "string" && p.trim()) {
-            const alias = p.trim();
-            names.push(alias.toLowerCase());
-            if (canonical) {
-              canonicalIgnMap.set(alias.toLowerCase(), canonical);
-            }
-          }
+      if (cleanDid) {
+        memberByDiscordIdMap.set(cleanDid, identity);
+      }
+    }
+
+    for (const identity of memberByCurrentIgnMap.values()) {
+      const lowerCanonical = identity.ign.toLowerCase();
+      const names: string[] = [lowerCanonical];
+      for (const alias of identity.previousIgns) {
+        const lowerAlias = alias.toLowerCase();
+        if (lowerAlias === lowerCanonical) continue;
+        // Never allow a vacated previous_ign to overwrite another active member's current IGN
+        if (activeCurrentIgnSet.has(lowerAlias)) continue;
+        names.push(lowerAlias);
+        if (!canonicalIgnMap.has(lowerAlias)) {
+          canonicalIgnMap.set(lowerAlias, identity.ign);
+          memberByAliasIgnMap.set(lowerAlias, identity);
         }
       }
       for (const n of names) {
         aliasGroupMap.set(n, names);
       }
     }
+
+    // Resolve authoritative live viewer identity for the authenticated caller
+    const rawSessionMember = validatedSession?.member as {
+      id?: string | null;
+      ign?: string | null;
+      discord_id?: string | null;
+      previous_igns?: string[] | null;
+    } | null | undefined;
+    const rawCallerMemberId =
+      (callerVerifiedMember?.id && callerVerifiedMember.id.trim()) ||
+      (typeof rawSessionMember?.id === "string" && rawSessionMember.id.trim() ? rawSessionMember.id.trim() : null);
+    const rawCallerDiscordId =
+      typeof sessionUser.discordId === "string" && sessionUser.discordId.trim()
+        ? sessionUser.discordId.trim()
+        : typeof rawSessionMember?.discord_id === "string" && rawSessionMember.discord_id.trim()
+          ? rawSessionMember.discord_id.trim()
+          : null;
+    const rawCallerIgn =
+      (callerVerifiedMember?.ign && callerVerifiedMember.ign.trim()) ||
+      (typeof rawSessionMember?.ign === "string" && rawSessionMember.ign.trim()) ||
+      (typeof sessionUser.ign === "string" && sessionUser.ign.trim()) ||
+      "";
+
+    const activeViewerMatch =
+      (rawCallerMemberId && memberByIdMap.get(rawCallerMemberId)) ||
+      (rawCallerDiscordId && memberByDiscordIdMap.get(rawCallerDiscordId)) ||
+      (rawCallerIgn &&
+        (memberByCurrentIgnMap.get(rawCallerIgn.toLowerCase()) ||
+          memberByAliasIgnMap.get(rawCallerIgn.toLowerCase()))) ||
+      null;
+
+    const viewerMemberId: string | null = activeViewerMatch?.id || rawCallerMemberId || null;
+    const viewerIgn: string = activeViewerMatch?.ign || rawCallerIgn;
+    const rawViewerPrevIgns: string[] =
+      activeViewerMatch?.previousIgns ||
+      (Array.isArray(callerVerifiedMember?.previous_igns)
+        ? callerVerifiedMember.previous_igns.filter((p): p is string => typeof p === "string" && Boolean(p.trim()))
+        : Array.isArray(rawSessionMember?.previous_igns)
+          ? rawSessionMember.previous_igns.filter((p): p is string => typeof p === "string" && Boolean(p.trim()))
+          : []);
+    const viewerPreviousIgns = rawViewerPrevIgns
+      .map((p) => p.trim())
+      .filter((p) => {
+        const low = p.toLowerCase();
+        if (!low || low === viewerIgn.toLowerCase()) return false;
+        // Exclude vacated aliases currently owned by a different active member
+        if (activeCurrentIgnSet.has(low)) return false;
+        return true;
+      });
+
+    const viewer: AuctionQueueViewer = {
+      memberId: viewerMemberId,
+      ign: viewerIgn,
+      previousIgns: viewerPreviousIgns
+    };
+
+    const viewerOwnedLowerIgns = new Set<string>();
+    if (viewer.ign) {
+      viewerOwnedLowerIgns.add(viewer.ign.toLowerCase());
+    }
+    for (const prev of viewer.previousIgns) {
+      viewerOwnedLowerIgns.add(prev.toLowerCase());
+    }
+    if (sessionUser.ign && sessionUser.ign.trim()) {
+      const sessionLower = sessionUser.ign.trim().toLowerCase();
+      if (sessionLower === viewer.ign.toLowerCase() || !activeCurrentIgnSet.has(sessionLower)) {
+        viewerOwnedLowerIgns.add(sessionLower);
+      }
+    }
+
+    const isOwnedByViewer = (recordMemberId?: string | null, recordIgn?: string | null): boolean => {
+      const cleanRecMid = typeof recordMemberId === "string" && recordMemberId.trim() ? recordMemberId.trim() : null;
+      if (viewer.memberId && cleanRecMid) {
+        return cleanRecMid === viewer.memberId;
+      }
+      if (!recordIgn || !recordIgn.trim()) return false;
+      return viewerOwnedLowerIgns.has(recordIgn.trim().toLowerCase());
+    };
 
     if (rowsError) {
       throw rowsError;
@@ -396,16 +532,30 @@ export async function GET(request: Request) {
       const groupKey = `${cat.toLowerCase()}:::${itemKey.toLowerCase()}`;
       const rawIgn = (r.ign || "Anonymous").trim();
       const lowerIgn = rawIgn.toLowerCase();
+      const rowMemberId = typeof r.member_id === "string" && r.member_id.trim() ? r.member_id.trim() : null;
+      const rawRowUid = r.user_id !== null && r.user_id !== undefined ? String(r.user_id).trim() : "";
+      const rowDiscordId = rawRowUid && rawRowUid !== "0" && !rawRowUid.startsWith("88000") ? rawRowUid : null;
+
+      let resolvedMember: ActiveMemberIdentity | null = null;
+      if (rowMemberId && memberByIdMap.size > 0) {
+        resolvedMember = memberByIdMap.get(rowMemberId) || null;
+      } else {
+        resolvedMember =
+          (rowDiscordId && memberByDiscordIdMap.get(rowDiscordId)) ||
+          memberByCurrentIgnMap.get(lowerIgn) ||
+          memberByAliasIgnMap.get(lowerIgn) ||
+          null;
+      }
 
       // Fail-closed defense: Exclude bidders who are not active guild members (B17-F07)
       if (activeMembersData && activeMembersData.length > 0) {
-        const isActiveMember = canonicalIgnMap.has(lowerIgn) || aliasGroupMap.has(lowerIgn);
-        if (!isActiveMember) {
+        if (!resolvedMember) {
           continue; // Skip inactive or departed bidder
         }
       }
 
-      const ign = canonicalIgnMap.get(lowerIgn) || rawIgn;
+      const ign = resolvedMember?.ign || canonicalIgnMap.get(lowerIgn) || rawIgn;
+      const resolvedMemberId = resolvedMember?.id || rowMemberId || null;
       const createdAt = r.created_at || new Date().toISOString();
 
       if (!groupedMap.has(groupKey)) {
@@ -422,13 +572,21 @@ export async function GET(request: Request) {
       const existing = itemGroup.biddersMap.get(ign);
       if (existing) {
         existing.qty += 1;
+        if (!existing.memberId && resolvedMemberId) {
+          existing.memberId = resolvedMemberId;
+        }
         // Preserve earliest firstRequested and its corresponding requestId for strict FIFO seniority
         if (new Date(createdAt).getTime() < new Date(existing.firstRequested).getTime()) {
           existing.firstRequested = createdAt;
           existing.requestId = r.request_id;
         }
       } else {
-        itemGroup.biddersMap.set(ign, { qty: 1, requestId: r.request_id, firstRequested: createdAt, memberId: r.member_id || null });
+        itemGroup.biddersMap.set(ign, {
+          qty: 1,
+          requestId: r.request_id,
+          firstRequested: createdAt,
+          memberId: resolvedMemberId
+        });
       }
     }
 
@@ -460,7 +618,7 @@ export async function GET(request: Request) {
             ign,
             qty: info.qty,
             memberId: info.memberId || undefined,
-            requestId: isOfficer || (sessionUser.ign && ign.toLowerCase() === sessionUser.ign.toLowerCase()) ? info.requestId : undefined
+            requestId: isOfficer || isOwnedByViewer(info.memberId, ign) ? info.requestId : undefined
           };
 
           // STRICT SECURITY: Only reveal priority metadata to authenticated officers!
@@ -484,8 +642,15 @@ export async function GET(request: Request) {
     const chestUnits = items.filter((i) => i.category.toLowerCase() === "chest").reduce((sum, i) => sum + i.totalUnits, 0);
     const materialUnits = items.filter((i) => i.category.toLowerCase() === "material").reduce((sum, i) => sum + i.totalUnits, 0);
 
-    const recentAwards = (awardedData || []).map((row) => ({
-      requestId: isOfficer || (sessionUser.ign && row.ign?.toLowerCase() === sessionUser.ign.toLowerCase()) ? row.request_id : undefined,
+    const filteredAwardedData = (awardedData || []).filter((row) => {
+      if (memberIgnParam && targetMemberId && row.member_id && row.member_id !== targetMemberId) {
+        return false;
+      }
+      return true;
+    });
+
+    const recentAwards = filteredAwardedData.map((row) => ({
+      requestId: isOfficer || isOwnedByViewer(row.member_id, row.ign) ? row.request_id : undefined,
       memberId: row.member_id || undefined,
       ign: row.ign,
       category: row.category,
@@ -497,6 +662,7 @@ export async function GET(request: Request) {
 
     const responsePayload: Record<string, any> = {
       success: true,
+      viewer,
       totalItems: items.length,
       totalUnits,
       totalBids: totalBidsCount || 0,

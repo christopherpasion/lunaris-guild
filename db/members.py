@@ -719,12 +719,29 @@ def sync_member_name_change(user_id: int, new_ign: str, old_ign: Optional[str] =
         if "attendance_logs" in existing_tables:
             cursor.execute("UPDATE attendance_logs SET ign = ? WHERE user_id = ?", (new_clean, user_id))
 
-        # 5. Update auction_requests table
+        # 5. Update active auction_requests rows only (preserves historical Awarded/Cancelled audit rows
+        #    and also covers web-submitted Pending rows with user_id <= 0 matching resolved_old)
         if "auction_requests" in existing_tables:
-            cursor.execute(
-                "UPDATE auction_requests SET ign = ?, updated_at = ?, sheet_synced = 0 WHERE user_id = ?",
-                (new_clean, now, user_id),
-            )
+            if resolved_old and resolved_old.lower() != new_clean.lower():
+                cursor.execute(
+                    """
+                    UPDATE auction_requests
+                    SET ign = ?, user_id = CASE WHEN COALESCE(user_id, 0) <= 0 THEN ? ELSE user_id END,
+                        updated_at = ?, sheet_synced = 0
+                    WHERE status IN ('Pending', 'On Hold')
+                      AND (user_id = ? OR (COALESCE(user_id, 0) <= 0 AND LOWER(TRIM(ign)) = LOWER(TRIM(?))))
+                    """,
+                    (new_clean, user_id, now, user_id, resolved_old),
+                )
+            else:
+                cursor.execute(
+                    """
+                    UPDATE auction_requests
+                    SET ign = ?, updated_at = ?, sheet_synced = 0
+                    WHERE status IN ('Pending', 'On Hold') AND user_id = ?
+                    """,
+                    (new_clean, now, user_id),
+                )
 
         # 6. Update related domain tables without swallowing errors
         optional_updates = [

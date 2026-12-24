@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Check,
@@ -55,6 +55,11 @@ interface AwardEntry {
 interface AuctionQueueResponse {
   success: boolean;
   error?: string;
+  viewer?: {
+    memberId: string | null;
+    ign: string;
+    previousIgns: string[];
+  };
   totalItems: number;
   totalUnits: number;
   totalBids: number;
@@ -89,6 +94,11 @@ interface MyActiveBid {
 
 interface StandaloneAuctionViewProps {
   currentUser: AuthUser;
+  memberDetails?: {
+    id?: string | null;
+    ign?: string | null;
+    previous_igns?: string[] | null;
+  } | null;
   onSignOut?: () => void | Promise<void>;
 }
 
@@ -116,6 +126,7 @@ function formatAwardTimestamp(raw?: string): string {
 
 export function StandaloneAuctionView({
   currentUser,
+  memberDetails,
   onSignOut
 }: StandaloneAuctionViewProps) {
   const [queueData, setQueueData] = useState<AuctionQueueResponse | null>(null);
@@ -144,16 +155,75 @@ export function StandaloneAuctionView({
   const [isRelicBaseDropdownOpen, setIsRelicBaseDropdownOpen] = useState(false);
   const [modalItemSearch, setModalItemSearch] = useState("");
 
-  const callerIgn = (currentUser?.ign || currentUser?.username || "").trim();
+  const effectiveMemberId = useMemo(() => {
+    if (queueData?.viewer?.memberId) return queueData.viewer.memberId;
+    if (typeof memberDetails?.id === "string" && memberDetails.id.trim()) {
+      return memberDetails.id.trim();
+    }
+    return null;
+  }, [queueData?.viewer?.memberId, memberDetails?.id]);
+
+  const callerIgn = (
+    queueData?.viewer?.ign ||
+    memberDetails?.ign ||
+    currentUser?.ign ||
+    currentUser?.username ||
+    ""
+  ).trim();
 
   const callerIgnSet = useMemo(() => {
     const names = new Set<string>();
+    if (queueData?.viewer?.ign && queueData.viewer.ign.trim()) {
+      names.add(queueData.viewer.ign.trim().toLowerCase());
+      for (const prev of queueData.viewer.previousIgns || []) {
+        if (typeof prev === "string" && prev.trim()) {
+          names.add(prev.trim().toLowerCase());
+        }
+      }
+      return names;
+    }
+
     if (callerIgn) names.add(callerIgn.toLowerCase());
-    if (currentUser?.username && currentUser.username.trim()) {
+    if (currentUser?.ign && currentUser.ign.trim()) {
+      names.add(currentUser.ign.trim().toLowerCase());
+    }
+    if (Array.isArray(memberDetails?.previous_igns)) {
+      for (const prev of memberDetails.previous_igns) {
+        if (typeof prev === "string" && prev.trim()) {
+          names.add(prev.trim().toLowerCase());
+        }
+      }
+    }
+    // Only fall back to account username when no authoritative character IGN exists
+    if (names.size === 0 && currentUser?.username && currentUser.username.trim()) {
       names.add(currentUser.username.trim().toLowerCase());
     }
     return names;
-  }, [callerIgn, currentUser?.username]);
+  }, [
+    callerIgn,
+    currentUser?.ign,
+    currentUser?.username,
+    memberDetails?.previous_igns,
+    queueData?.viewer?.ign,
+    queueData?.viewer?.previousIgns
+  ]);
+
+  const isCallerRecord = useCallback(
+    (record: { memberId?: string | null; ign?: string | null }): boolean => {
+      const recMid =
+        typeof record?.memberId === "string" && record.memberId.trim()
+          ? record.memberId.trim()
+          : null;
+      if (effectiveMemberId && recMid) {
+        return recMid === effectiveMemberId;
+      }
+      return callerIgnSet.has((record?.ign || "").trim().toLowerCase());
+    },
+    [effectiveMemberId, callerIgnSet]
+  );
+
+  const latestCallerIgnRef = useRef(callerIgn);
+  latestCallerIgnRef.current = callerIgn;
 
   // Ymir bases only allow PHY/Magic; all other relics use the standard tier set.
   const relicTierOptions = useMemo(() => getRelicTiersForBase(relicBase), [relicBase]);
@@ -167,10 +237,16 @@ export function StandaloneAuctionView({
       }
       setLoadError(null);
       try {
+        const queryIgn = (
+          latestCallerIgnRef.current ||
+          memberDetails?.ign ||
+          currentUser?.ign ||
+          ""
+        ).trim();
         const [queueRes, myRes] = await Promise.all([
           fetch("/api/auction/queue", { cache: "no-store" }),
-          callerIgn
-            ? fetch(`/api/auction/queue?memberIgn=${encodeURIComponent(callerIgn)}`, {
+          queryIgn
+            ? fetch(`/api/auction/queue?memberIgn=${encodeURIComponent(queryIgn)}`, {
                 cache: "no-store"
               })
             : Promise.resolve(null)
@@ -182,6 +258,21 @@ export function StandaloneAuctionView({
         }
         setQueueData(parsedQueue);
 
+        const resolvedViewerMid =
+          parsedQueue.viewer?.memberId ||
+          (typeof memberDetails?.id === "string" && memberDetails.id.trim()
+            ? memberDetails.id.trim()
+            : null);
+        const resolvedViewerIgns = new Set<string>();
+        if (parsedQueue.viewer?.ign) {
+          resolvedViewerIgns.add(parsedQueue.viewer.ign.trim().toLowerCase());
+          for (const p of parsedQueue.viewer.previousIgns || []) {
+            if (p && p.trim()) resolvedViewerIgns.add(p.trim().toLowerCase());
+          }
+        } else if (queryIgn) {
+          resolvedViewerIgns.add(queryIgn.toLowerCase());
+        }
+
         if (myRes && myRes.ok) {
           const parsedMy: AuctionQueueResponse = await myRes.json();
           if (parsedMy.success && Array.isArray(parsedMy.recentAwards)) {
@@ -189,9 +280,11 @@ export function StandaloneAuctionView({
           }
         } else {
           setMyWins(
-            (parsedQueue.recentAwards || []).filter((w) =>
-              callerIgnSet.has((w.ign || "").trim().toLowerCase())
-            )
+            (parsedQueue.recentAwards || []).filter((w) => {
+              const wMid = typeof w.memberId === "string" && w.memberId.trim() ? w.memberId.trim() : null;
+              if (resolvedViewerMid && wMid) return wMid === resolvedViewerMid;
+              return resolvedViewerIgns.has((w.ign || "").trim().toLowerCase());
+            })
           );
         }
       } catch (err: any) {
@@ -201,7 +294,7 @@ export function StandaloneAuctionView({
         setIsRefreshing(false);
       }
     },
-    [callerIgn, callerIgnSet]
+    [currentUser?.ign, memberDetails?.id, memberDetails?.ign]
   );
 
   useEffect(() => {
@@ -213,7 +306,7 @@ export function StandaloneAuctionView({
     const results: MyActiveBid[] = [];
     for (const item of queueData.items) {
       item.bidders.forEach((bidder, idx) => {
-        if (callerIgnSet.has((bidder.ign || "").trim().toLowerCase())) {
+        if (isCallerRecord(bidder)) {
           results.push({
             itemName: item.itemName,
             category: item.category,
@@ -226,7 +319,7 @@ export function StandaloneAuctionView({
       });
     }
     return results.sort((a, b) => a.rank - b.rank || a.itemName.localeCompare(b.itemName));
-  }, [queueData, callerIgnSet]);
+  }, [queueData, isCallerRecord]);
 
   const myTotalPendingUnits = useMemo(
     () => myActiveBids.reduce((sum, bid) => sum + (bid.qty || 0), 0),
@@ -693,9 +786,7 @@ export function StandaloneAuctionView({
                     const isExpanded = !!expandedItems[itemKey] || hasActiveSearch;
                     const visibleBidders = isExpanded ? item.bidders : item.bidders.slice(0, 5);
                     const myDeepIndex = !isExpanded
-                      ? item.bidders.findIndex(
-                          (b, i) => i >= 5 && callerIgnSet.has((b.ign || "").trim().toLowerCase())
-                        )
+                      ? item.bidders.findIndex((b, i) => i >= 5 && isCallerRecord(b))
                       : -1;
                     const myDeepBidder = myDeepIndex >= 5 ? item.bidders[myDeepIndex] : null;
 
@@ -742,7 +833,7 @@ export function StandaloneAuctionView({
 
                           <ol className="mt-1.5 space-y-1">
                             {visibleBidders.map((bidder, idx) => {
-                              const isMe = callerIgnSet.has((bidder.ign || "").trim().toLowerCase());
+                              const isMe = isCallerRecord(bidder);
                               return (
                                 <li
                                   key={`${item.itemName}-${bidder.ign}-${idx}`}

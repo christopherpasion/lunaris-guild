@@ -550,6 +550,11 @@ export function MemberPortalView({
   // Auction State for Member
   const [auctionItems, setAuctionItems] = useState<any[]>([]);
   const [recentAwards, setRecentAwards] = useState<any[]>([]);
+  const [auctionViewer, setAuctionViewer] = useState<{
+    memberId: string | null;
+    ign: string;
+    previousIgns: string[];
+  } | null>(null);
   const [isLoadingAuction, setIsLoadingAuction] = useState(false);
   const [auctionError, setAuctionError] = useState<string | null>(null);
   const [cancellingRequestId, setCancellingRequestId] = useState<string | null>(null);
@@ -985,11 +990,13 @@ export function MemberPortalView({
   }, [editedStats, editedBuildType, editedHasUltimate, editedHasHydra, editedHasSkelWorker, editedCensusResponse, draftKey, isFormDirty, isReadOnlyPreview]);
 
   // Fetch Member's Auction Requests with explicit error & retry support (B17-F05)
-  const fetchMemberAuction = async () => {
+  const fetchMemberAuction = async (overrideIgn?: string | React.SyntheticEvent) => {
     setIsLoadingAuction(true);
     setAuctionError(null);
     try {
-      const targetIgn = currentMember?.ign || user?.ign;
+      const explicitIgn =
+        typeof overrideIgn === "string" && overrideIgn.trim() ? overrideIgn.trim() : "";
+      const targetIgn = explicitIgn || currentMember?.ign || user?.ign;
       const queueUrl = targetIgn
         ? `/api/auction/queue?memberIgn=${encodeURIComponent(targetIgn)}`
         : "/api/auction/queue";
@@ -1002,6 +1009,13 @@ export function MemberPortalView({
       if (res.ok && json.success) {
         setAuctionItems(json.items || []);
         setRecentAwards(json.recentAwards || []);
+        if (!isReadOnlyPreview && json.viewer && typeof json.viewer === "object") {
+          setAuctionViewer({
+            memberId: typeof json.viewer.memberId === "string" ? json.viewer.memberId : null,
+            ign: typeof json.viewer.ign === "string" ? json.viewer.ign : "",
+            previousIgns: Array.isArray(json.viewer.previousIgns) ? json.viewer.previousIgns : []
+          });
+        }
       } else {
         setAuctionError(json.error || `HTTP ${res.status}: Failed to load auction queue`);
       }
@@ -1013,10 +1027,77 @@ export function MemberPortalView({
   };
 
   useEffect(() => {
-    fetchMemberAuction();
-  }, []);
+    void fetchMemberAuction();
+  }, [user?.id, isReadOnlyPreview ? user?.ign : null]);
 
-  // Filter auction requests specific to this member
+  // Track lowercase current IGNs of OTHER active guild members so vacated previous_igns never collide
+  const effectivePortalMemberId = useMemo(() => {
+    if (!isReadOnlyPreview && auctionViewer?.memberId) {
+      return auctionViewer.memberId;
+    }
+    if (currentMember?.id) {
+      return currentMember.id;
+    }
+    if (user?.id && user.id !== "admin-preview" && isReadOnlyPreview) {
+      return user.id;
+    }
+    return null;
+  }, [isReadOnlyPreview, auctionViewer?.memberId, currentMember?.id, user?.id]);
+
+  const otherActiveMemberIgns = useMemo(() => {
+    const set = new Set<string>();
+    const myPrimaryIgn = (
+      (!isReadOnlyPreview && auctionViewer?.ign) ||
+      currentMember?.ign ||
+      user?.ign ||
+      ""
+    )
+      .toLowerCase()
+      .trim();
+    for (const m of guildMembers || []) {
+      if (!m || m.status !== "Active" || !m.ign) continue;
+      if (effectivePortalMemberId && m.id === effectivePortalMemberId) continue;
+      const clean = m.ign.toLowerCase().trim();
+      if (!effectivePortalMemberId && clean === myPrimaryIgn) continue;
+      if (clean) set.add(clean);
+    }
+    return set;
+  }, [guildMembers, effectivePortalMemberId, isReadOnlyPreview, auctionViewer?.ign, currentMember?.ign, user?.ign]);
+
+  const portalOwnedLowerIgns = useMemo(() => {
+    const owned = new Set<string>();
+    const viewerIgn = !isReadOnlyPreview && auctionViewer?.ign ? auctionViewer.ign.trim().toLowerCase() : "";
+    const memberIgn = (currentMember?.ign || "").trim().toLowerCase();
+    const userIgn = (user?.ign || "").trim().toLowerCase();
+
+    if (viewerIgn) owned.add(viewerIgn);
+    if (memberIgn && !otherActiveMemberIgns.has(memberIgn)) owned.add(memberIgn);
+    if (userIgn && !otherActiveMemberIgns.has(userIgn)) owned.add(userIgn);
+
+    const prevList =
+      (!isReadOnlyPreview && auctionViewer?.previousIgns?.length
+        ? auctionViewer.previousIgns
+        : currentMember?.previousIgns) || [];
+    for (const prev of prevList) {
+      if (typeof prev === "string" && prev.trim()) {
+        const cleanPrev = prev.trim().toLowerCase();
+        if (!otherActiveMemberIgns.has(cleanPrev)) {
+          owned.add(cleanPrev);
+        }
+      }
+    }
+    return owned;
+  }, [
+    isReadOnlyPreview,
+    auctionViewer?.ign,
+    auctionViewer?.previousIgns,
+    currentMember?.ign,
+    currentMember?.previousIgns,
+    user?.ign,
+    otherActiveMemberIgns
+  ]);
+
+  // Filter auction requests specific to this member (immutable memberId first, then collision-safe IGN/aliases)
   const memberActiveBids = useMemo(() => {
     const list: Array<{
       itemName: string;
@@ -1027,14 +1108,19 @@ export function MemberPortalView({
       requestId?: string;
     }> = [];
 
-    const myIgn = (currentMember?.ign || user?.ign || "").toLowerCase().trim();
-    if (!myIgn) return list;
+    if (!effectivePortalMemberId && portalOwnedLowerIgns.size === 0) return list;
 
     for (const item of auctionItems || []) {
       if (!Array.isArray(item?.bidders)) continue;
-      const idx = item.bidders.findIndex(
-        (b: any) => b?.ign && String(b.ign).toLowerCase().trim() === myIgn
-      );
+      const idx = item.bidders.findIndex((b: any) => {
+        if (!b) return false;
+        const bMid = typeof b.memberId === "string" && b.memberId.trim() ? b.memberId.trim() : null;
+        if (effectivePortalMemberId && bMid) {
+          return bMid === effectivePortalMemberId;
+        }
+        const bIgn = String(b.ign || "").toLowerCase().trim();
+        return Boolean(bIgn && portalOwnedLowerIgns.has(bIgn));
+      });
       if (idx !== -1) {
         const myBid = item.bidders[idx];
         list.push({
@@ -1049,18 +1135,19 @@ export function MemberPortalView({
     }
 
     return list;
-  }, [auctionItems, user?.ign]);
+  }, [auctionItems, effectivePortalMemberId, portalOwnedLowerIgns]);
 
   const memberPastWins = useMemo(() => {
-    const myIgn = (currentMember?.ign || user?.ign || "").toLowerCase().trim();
-    if (!myIgn) return [];
+    if (!effectivePortalMemberId && portalOwnedLowerIgns.size === 0) return [];
     return (recentAwards || []).filter((a: any) => {
+      const aMid = typeof a?.memberId === "string" && a.memberId.trim() ? a.memberId.trim() : null;
+      if (effectivePortalMemberId && aMid) {
+        return aMid === effectivePortalMemberId;
+      }
       const rowIgn = String(a?.ign || "").toLowerCase().trim();
-      if (rowIgn === myIgn) return true;
-      if (currentMember?.previousIgns?.some((p) => p.toLowerCase().trim() === rowIgn)) return true;
-      return false;
+      return Boolean(rowIgn && portalOwnedLowerIgns.has(rowIgn));
     });
-  }, [recentAwards, user?.ign, currentMember?.ign, currentMember?.previousIgns]);
+  }, [recentAwards, effectivePortalMemberId, portalOwnedLowerIgns]);
 
   const cleanStatsForPayload = (statsObj: Record<string, any>): Record<string, any> => {
     const result: Record<string, any> = {};
@@ -3111,16 +3198,29 @@ export function MemberPortalView({
                       if (!res.ok || !data.success) {
                         throw new Error(data.error || "Failed to update IGN");
                       }
+                      const updatedIgn = (data.ign || newIgnInput).trim();
                       setIgnFeedback({ type: "success", text: data.message });
+                      onUpdateUser?.({ ign: updatedIgn });
                       if (currentMember) {
                         const updatedMember: Member = {
                           ...currentMember,
-                          ign: data.ign || newIgnInput.trim(),
+                          ign: updatedIgn,
                           previousIgns: data.previousIgns || currentMember.previousIgns
                         };
                         onUpdateMember?.(updatedMember);
-                        onUpdateUser?.({ ign: data.ign || newIgnInput.trim() });
                       }
+                      setAuctionViewer((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              ign: updatedIgn,
+                              previousIgns: Array.isArray(data.previousIgns)
+                                ? data.previousIgns
+                                : prev.previousIgns
+                            }
+                          : prev
+                      );
+                      void fetchMemberAuction(updatedIgn);
                     } catch (err: any) {
                       setIgnFeedback({ type: "error", text: err.message || "Failed to update IGN" });
                     } finally {

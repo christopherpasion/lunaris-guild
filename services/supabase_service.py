@@ -1861,10 +1861,21 @@ def fetch_pending_web_auction_requests(
             if include_status_updates:
                 if include_rotated_col:
                     where_clauses.append(
-                        "(request_id LIKE 'web-%%' OR status != 'Pending' OR original_created_at IS NOT NULL)"
+                        "("
+                        "request_id LIKE 'web-%%' "
+                        "OR status != 'Pending' "
+                        "OR original_created_at IS NOT NULL "
+                        "OR (status = 'Pending' AND updated_at IS NOT NULL AND updated_at > created_at)"
+                        ")"
                     )
                 else:
-                    where_clauses.append("(request_id LIKE 'web-%%' OR status != 'Pending')")
+                    where_clauses.append(
+                        "("
+                        "request_id LIKE 'web-%%' "
+                        "OR status != 'Pending' "
+                        "OR (status = 'Pending' AND updated_at IS NOT NULL AND updated_at > created_at)"
+                        ")"
+                    )
             else:
                 where_clauses.append("request_id LIKE 'web-%%' AND status = 'Pending'")
 

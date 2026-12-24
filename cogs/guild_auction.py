@@ -2224,18 +2224,69 @@ class GuildAuction(commands.Cog):
                             changes_detected = True
                             logger.info(f"Reverse sync: Request {req_id_val} item/category changed '{curr_canon}' ({curr_cat}) -> '{canon_item}' ({norm_cat}) based on Google Sheet.")
 
-                    # 3. Reverse sync Bidder IGN (Column B) when member was renamed on sheet
+                    # 3. Reverse sync Bidder IGN (Column B) when member was renamed on sheet,
+                    #    WHILE guarding against reverting a newer authoritative rename in SQLite!
                     raw_sheet_ign = row[1].strip() if len(row) > 1 else ""
-                    if raw_sheet_ign and db_record.get("sheet_synced") != 0 and raw_sheet_ign != (db_record.get("ign") or "").strip():
-                        database.execute_query(
-                            "UPDATE auction_requests SET ign = ? WHERE request_id = ?",
-                            (raw_sheet_ign, req_id_val),
-                            commit=True,
-                        )
-                        changes_detected = True
-                        logger.info(
-                            f"Reverse sync: Request {req_id_val} IGN updated '{db_record.get('ign')}' -> '{raw_sheet_ign}' based on Google Sheet."
-                        )
+                    local_db_ign = (db_record.get("ign") or "").strip()
+                    if raw_sheet_ign and db_record.get("sheet_synced") != 0 and raw_sheet_ign != local_db_ign:
+                        local_is_authoritative_rename = False
+                        try:
+                            rec_uid = int(db_record.get("user_id") or 0)
+                            if rec_uid > 0:
+                                mapped_ign = (database.get_setting(f"user_ign_map_{rec_uid}") or "").strip()
+                                if mapped_ign and mapped_ign.lower() == local_db_ign.lower() and raw_sheet_ign.lower() != mapped_ign.lower():
+                                    local_is_authoritative_rename = True
+                                else:
+                                    prof_row = database.execute_query(
+                                        "SELECT ign, previous_ign FROM member_profiles WHERE user_id = ? LIMIT 1",
+                                        (rec_uid,),
+                                        fetch_one=True,
+                                    )
+                                    if isinstance(prof_row, dict) and (prof_row.get("ign") or "").strip().lower() == local_db_ign.lower():
+                                        local_is_authoritative_rename = True
+                            if not local_is_authoritative_rename and local_db_ign:
+                                alias_row = database.execute_query(
+                                    """
+                                    SELECT ign FROM member_profiles
+                                    WHERE LOWER(TRIM(ign)) = LOWER(TRIM(?))
+                                      AND LOWER(TRIM(COALESCE(previous_ign, ''))) = LOWER(TRIM(?))
+                                      AND NOT EXISTS (
+                                          SELECT 1 FROM member_profiles mp2
+                                          WHERE LOWER(TRIM(mp2.ign)) = LOWER(TRIM(?))
+                                      )
+                                    LIMIT 1
+                                    """,
+                                    (local_db_ign, raw_sheet_ign, raw_sheet_ign),
+                                    fetch_one=True,
+                                )
+                                if isinstance(alias_row, dict) and alias_row.get("ign"):
+                                    local_is_authoritative_rename = True
+                        except Exception:
+                            local_is_authoritative_rename = False
+
+                        if local_is_authoritative_rename:
+                            # Stale Google Sheet Col B detected after rename: dirty sheet_synced=0 to push forward!
+                            if norm_status in ("Pending", "On Hold"):
+                                database.execute_query(
+                                    "UPDATE auction_requests SET sheet_synced = 0 WHERE request_id = ?",
+                                    (req_id_val,),
+                                    commit=True,
+                                )
+                                changes_detected = True
+                                logger.info(
+                                    f"Forward-heal queued: Sheet Col B for {req_id_val} holds stale IGN '{raw_sheet_ign}'; "
+                                    f"preserving authoritative '{local_db_ign}' and syncing forward."
+                                )
+                        else:
+                            database.execute_query(
+                                "UPDATE auction_requests SET ign = ? WHERE request_id = ?",
+                                (raw_sheet_ign, req_id_val),
+                                commit=True,
+                            )
+                            changes_detected = True
+                            logger.info(
+                                f"Reverse sync: Request {req_id_val} IGN updated '{local_db_ign}' -> '{raw_sheet_ign}' based on Google Sheet."
+                            )
 
                 elif not db_record and norm_status in ("Pending", "Awarded", "On Hold"):
                     # Missing record from sheet: reconstruct and ingest into SQLite
@@ -2304,38 +2355,58 @@ class GuildAuction(commands.Cog):
             except Exception as e:
                 logger.debug(f"Could not check DB tab for ghost bids: {e}")
 
+        # Build collision-safe stale_previous_ign -> current_ign map so Columns P:T auto-canonicalize across renames
+        stale_prio_alias_map: Dict[str, str] = {}
+        try:
+            prof_rows = database.execute_query(
+                "SELECT ign, previous_ign FROM member_profiles WHERE ign IS NOT NULL AND TRIM(ign) != ''",
+                fetch_all=True,
+            )
+            if isinstance(prof_rows, list):
+                active_current_lower = {
+                    str(r.get("ign") or "").strip().lower()
+                    for r in prof_rows
+                    if isinstance(r, dict) and str(r.get("ign") or "").strip()
+                }
+                for r in prof_rows:
+                    if not isinstance(r, dict):
+                        continue
+                    curr_ign = str(r.get("ign") or "").strip()
+                    prev_ign = str(r.get("previous_ign") or "").strip()
+                    if curr_ign and prev_ign and curr_ign.lower() != prev_ign.lower():
+                        if prev_ign.lower() not in active_current_lower:
+                            stale_prio_alias_map[prev_ign.lower()] = curr_ign
+        except Exception:
+            stale_prio_alias_map = {}
+
         # Ingest Category-Scoped Stealth Priority Lists from Columns P (Cards), Q (Relics), R (Gear), S (Chests), T (Materials)
         sheet_prio: Dict[str, List[str]] = {"Card": [], "Relic": [], "Gear": [], "Chest": [], "Material": []}
-        for row in all_values[1:]:  # skip header row 1
-            # Column P (index 15) -> Cards
-            if len(row) > 15 and row[15].strip():
-                val = row[15].strip()
-                if val.lower() not in ("cards", "card", "priority", "ign", "name") and val not in sheet_prio["Card"]:
-                    sheet_prio["Card"].append(val)
+        prio_cell_heals: List[Dict[str, Any]] = []
+        prio_cols = [
+            (15, "P", "Card", ("cards", "card", "priority", "ign", "name")),
+            (16, "Q", "Relic", ("relics", "relic", "priority", "ign", "name")),
+            (17, "R", "Gear", ("gear", "gears", "priority", "ign", "name")),
+            (18, "S", "Chest", ("chests", "chest", "priority", "ign", "name")),
+            (19, "T", "Material", ("materials", "material", "priority", "ign", "name")),
+        ]
+        for row_idx_1based, row in enumerate(all_values[1:], start=2):  # skip header row 1
+            for col_idx, col_letter, cat_key, ignored_headers in prio_cols:
+                if len(row) > col_idx and row[col_idx].strip():
+                    raw_val = row[col_idx].strip()
+                    if raw_val.lower() in ignored_headers:
+                        continue
+                    canon_val = stale_prio_alias_map.get(raw_val.lower(), raw_val)
+                    if canon_val != raw_val:
+                        prio_cell_heals.append({"range": f"{col_letter}{row_idx_1based}", "values": [[canon_val]]})
+                    if canon_val not in sheet_prio[cat_key]:
+                        sheet_prio[cat_key].append(canon_val)
 
-            # Column Q (index 16) -> Relics
-            if len(row) > 16 and row[16].strip():
-                val = row[16].strip()
-                if val.lower() not in ("relics", "relic", "priority", "ign", "name") and val not in sheet_prio["Relic"]:
-                    sheet_prio["Relic"].append(val)
-
-            # Column R (index 17) -> Gear
-            if len(row) > 17 and row[17].strip():
-                val = row[17].strip()
-                if val.lower() not in ("gear", "gears", "priority", "ign", "name") and val not in sheet_prio["Gear"]:
-                    sheet_prio["Gear"].append(val)
-
-            # Column S (index 18) -> Chests
-            if len(row) > 18 and row[18].strip():
-                val = row[18].strip()
-                if val.lower() not in ("chests", "chest", "priority", "ign", "name") and val not in sheet_prio["Chest"]:
-                    sheet_prio["Chest"].append(val)
-
-            # Column T (index 19) -> Materials
-            if len(row) > 19 and row[19].strip():
-                val = row[19].strip()
-                if val.lower() not in ("materials", "material", "priority", "ign", "name") and val not in sheet_prio["Material"]:
-                    sheet_prio["Material"].append(val)
+        if prio_cell_heals:
+            try:
+                pace_sheets_api_call(ws.batch_update, prio_cell_heals)
+                logger.info(f"Healed {len(prio_cell_heals)} stale renamed IGN cell(s) in Guild Auction priority columns P:T.")
+            except Exception as heal_err:
+                logger.debug(f"Non-fatal error healing priority columns P:T: {heal_err}")
 
         current_category_priorities = database.get_auction_category_priorities()
         if sheet_prio != current_category_priorities:

@@ -510,7 +510,28 @@ export function LunarisCommandCenter({
           try {
             const parsed = JSON.parse(cachedMembersRaw) as Member[];
             if (Array.isArray(parsed) && parsed.length > 0) {
-              setGuildMembers(parsed);
+              const authIgnClean = (authUser.ign || "").trim();
+              const authDidClean = (authUser.discordId || "").trim();
+              const reconciled = parsed.map((m) => {
+                if (!m) return m;
+                const isSelfRow = Boolean(
+                  (authDidClean && m.discordId && m.discordId.trim() === authDidClean) ||
+                    (authUser.id && m.id === authUser.id)
+                );
+                if (isSelfRow && authIgnClean && m.ign && m.ign.trim() !== authIgnClean) {
+                  const nextPrev = Array.isArray(m.previousIgns) ? [...m.previousIgns] : [];
+                  if (!nextPrev.some((p) => p.toLowerCase().trim() === m.ign.toLowerCase().trim())) {
+                    nextPrev.push(m.ign);
+                  }
+                  return {
+                    ...m,
+                    ign: authIgnClean,
+                    previousIgns: nextPrev
+                  };
+                }
+                return m;
+              });
+              setGuildMembers(reconciled);
               setMembersLoadState("stale_cache");
             }
           } catch {}
@@ -758,6 +779,7 @@ export function LunarisCommandCenter({
     };
     return (
       <MemberPortalView
+        key={`preview-${viewingAsMemberIgn.toLowerCase().trim()}`}
         user={previewUser}
         guildMembers={guildMembers}
         benchmarks={classBenchmarks}

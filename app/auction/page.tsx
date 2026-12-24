@@ -7,6 +7,11 @@ import { StandaloneAuctionView } from "@/src/components/StandaloneAuctionView";
 
 export default function AuctionPage() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [memberDetails, setMemberDetails] = useState<{
+    id?: string | null;
+    ign?: string | null;
+    previous_igns?: string[] | null;
+  } | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
 
   useEffect(() => {
@@ -18,15 +23,19 @@ export default function AuctionPage() {
           const data = await res.json();
           if (mounted && data.user) {
             setAuthUser(data.user);
+            setMemberDetails(data.memberDetails || null);
           } else if (mounted) {
             setAuthUser(null);
+            setMemberDetails(null);
           }
         } else if (mounted) {
           setAuthUser(null);
+          setMemberDetails(null);
         }
       } catch {
         if (mounted) {
           setAuthUser(null);
+          setMemberDetails(null);
         }
       } finally {
         if (mounted) {
@@ -45,6 +54,7 @@ export default function AuctionPage() {
       await fetch("/api/auth/logout", { method: "POST" });
     } catch {}
     setAuthUser(null);
+    setMemberDetails(null);
   };
 
   if (isCheckingAuth) {
@@ -64,7 +74,11 @@ export default function AuctionPage() {
 
   return (
     <main className="min-h-screen w-full bg-[#050811] text-slate-100">
-      <StandaloneAuctionView currentUser={authUser} onSignOut={handleSignOut} />
+      <StandaloneAuctionView
+        currentUser={authUser}
+        memberDetails={memberDetails}
+        onSignOut={handleSignOut}
+      />
     </main>
   );
 }
