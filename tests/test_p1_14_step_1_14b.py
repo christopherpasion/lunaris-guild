@@ -222,39 +222,84 @@ def test_b25_f01_deactivate_before_insert_and_reactivation():
 
 
 # ============================================================================
-# B25-F02: Row-Major Party Layout and Leader Detection
+# B25-F02: Column-Major Party Layout and Row-Major Leader Card Detection
 # ============================================================================
 
 def test_b25_f02_row_major_party_maps_and_leader_coords():
-    """Verify ELITE_PARTY_MAP and SUB_PARTY_MAP are row-major and leaders are read from correct cells."""
-    from scripts.sync_lineup_sheet_to_web import ELITE_PARTY_MAP, SUB_PARTY_MAP
+    """
+    Verify LINEUP grid coordinates, column-major party numbering (matching tactical-helpers.ts),
+    and row-major leader card detection (K11:K22, Z8:Z25, Z3:Z5) in services/roster_reconciliation.py,
+    plus CLI delegation in scripts/sync_lineup_sheet_to_web.py.
+    """
+    from services.roster_reconciliation import (
+        _ELITE_COLS,
+        _ELITE_ROW_BLOCKS,
+        _SUB_COLS,
+        _SUB_ROW_BLOCKS,
+        parse_lineup_sheet_grid,
+    )
 
-    # Elite Party 1: TOP 1 (col 1, rows 5..10)
-    assert ELITE_PARTY_MAP[1] == (1, 5, 10)
-    # Elite Party 2: TOP 2 (col 3, rows 5..10)
-    assert ELITE_PARTY_MAP[2] == (3, 5, 10)
-    # Elite Party 5: MID 1 (col 1, rows 13..18)
-    assert ELITE_PARTY_MAP[5] == (1, 13, 18)
-    # Elite Party 9: BOT 1 (col 1, rows 21..26)
-    assert ELITE_PARTY_MAP[9] == (1, 21, 26)
+    assert _ELITE_COLS == (1, 3, 5, 7)
+    assert _ELITE_ROW_BLOCKS == ((5, 10), (13, 18), (21, 26))
+    assert _SUB_COLS == (12, 14, 16, 18, 20, 22)
+    assert _SUB_ROW_BLOCKS == ((5, 10), (12, 17), (19, 24))
 
-    # Sub Party 1: (col 12, rows 5..10)
-    assert SUB_PARTY_MAP[1] == (12, 5, 10)
-    # Sub Party 2: (col 14, rows 5..10)
-    assert SUB_PARTY_MAP[2] == (14, 5, 10)
-    # Sub Party 7: (col 12, rows 12..17)
-    assert SUB_PARTY_MAP[7] == (12, 12, 17)
-    # Sub Party 13: (col 12, rows 19..24)
-    assert SUB_PARTY_MAP[13] == (12, 19, 24)
+    # Build a synthetic 30x28 LINEUP!A1:AB30 grid
+    grid = [["" for _ in range(28)] for _ in range(30)]
+
+    # Elite column-major party slots: P1 (TOP 1), P4 (TOP 2), P2 (MID 1), P3 (BOT 1)
+    grid[5][1] = "EliteTop1_S1"
+    grid[5][3] = "EliteTop2_S1"
+    grid[13][1] = "EliteMid1_S1"
+    grid[21][1] = "EliteBot1_S1"
+
+    # Sub column-major party slots: P1 (col 12, row 5), P4 (col 14, row 5), P2 (col 12, row 12), P3 (col 12, row 19)
+    grid[5][12] = "SubTop1_S1"
+    grid[5][14] = "SubTop2_S1"
+    grid[12][12] = "SubMid1_S1"
+    grid[19][12] = "SubBot1_S1"
+
+    # K11:K22 (rows 10..21, col 10) row-major Elite party leaders -> (1, 4, 7, 10, 2, 5, 8, 11, 3, 6, 9, 12)
+    grid[10][10] = "LeaderEliteP1"
+    grid[11][10] = "LeaderEliteP4"
+    grid[14][10] = "LeaderEliteP2"
+
+    # Z8:Z25 (rows 7..24, col 25) row-major Sub party leaders -> (1, 4, 7, 10, 13, 16, 2, ...)
+    grid[7][25] = "LeaderSubP1"
+    grid[8][25] = "LeaderSubP4"
+    grid[13][25] = "LeaderSubP2"
+
+    # Z3:Z5 (rows 2..4, col 25) Sub WOE raid leaders
+    grid[2][25] = "SubRaid1Lead"
+    grid[3][25] = "Sub2FLead"
+    grid[4][25] = "SubRaid2Lead"
+
+    parsed = parse_lineup_sheet_grid(grid)
+
+    assert parsed["elite_slots"][1][0] == "EliteTop1_S1"
+    assert parsed["elite_slots"][4][0] == "EliteTop2_S1"
+    assert parsed["elite_slots"][2][0] == "EliteMid1_S1"
+    assert parsed["elite_slots"][3][0] == "EliteBot1_S1"
+
+    assert parsed["sub_slots"][1][0] == "SubTop1_S1"
+    assert parsed["sub_slots"][4][0] == "SubTop2_S1"
+    assert parsed["sub_slots"][2][0] == "SubMid1_S1"
+    assert parsed["sub_slots"][3][0] == "SubBot1_S1"
+
+    assert parsed["card_party_leaders"]["elite-party-1"] == "LeaderEliteP1"
+    assert parsed["card_party_leaders"]["elite-party-4"] == "LeaderEliteP4"
+    assert parsed["card_party_leaders"]["elite-party-2"] == "LeaderEliteP2"
+    assert parsed["card_party_leaders"]["sub-party-1"] == "LeaderSubP1"
+    assert parsed["card_party_leaders"]["sub-party-4"] == "LeaderSubP4"
+    assert parsed["card_party_leaders"]["sub-party-2"] == "LeaderSubP2"
+
+    assert parsed["raid_leaders"]["woe-sub-raid-1"] == "SubRaid1Lead"
+    assert parsed["raid_leaders"]["woe-sub-2f"] == "Sub2FLead"
+    assert parsed["raid_leaders"]["woe-sub-raid-2"] == "SubRaid2Lead"
 
     with open(os.path.join(PROJECT_ROOT, "scripts", "sync_lineup_sheet_to_web.py"), "r", encoding="utf-8") as f:
-        src = f.read()
-    # K11:K22 leader detection
-    assert "vals[r][10]" in src
-    # Z8:Z25 leader detection
-    assert "vals[r][25]" in src
-    # Z3:Z5 Sub raid leader detection
-    assert 'f"SUB_RAID_{r-1}"' in src
+        cli_src = f.read()
+    assert "reconcile_sheet_lineup_to_sql" in cli_src
 
 
 # ============================================================================
